@@ -138,6 +138,7 @@ class RcloneService:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._uploads: Dict[str, RcloneUploadState] = {}
+        self._runtime_source_sig: Optional[Tuple[str, float, int]] = None
 
     def get_config_path(self) -> str:
         """Returns the primary target file path for rclone.conf."""
@@ -308,9 +309,14 @@ class RcloneService:
         """
         runtime_path = os.path.join(tempfile.gettempdir(), "qbit_rclone_runtime.conf")
         try:
-            src_mtime = os.path.getmtime(source_path)
-            dst_mtime = os.path.getmtime(runtime_path) if os.path.exists(runtime_path) else -1.0
-            if not os.path.exists(runtime_path) or os.path.getsize(runtime_path) == 0 or src_mtime > dst_mtime:
+            stat = os.stat(source_path)
+            sig = (os.path.abspath(source_path), stat.st_mtime, stat.st_size)
+            needs_refresh = (
+                self._runtime_source_sig != sig
+                or not os.path.exists(runtime_path)
+                or os.path.getsize(runtime_path) == 0
+            )
+            if needs_refresh:
                 with open(source_path, "r", encoding="utf-8", errors="replace") as src:
                     content = src.read()
                 with open(runtime_path, "w", encoding="utf-8") as dst:
@@ -320,6 +326,7 @@ class RcloneService:
                         os.chmod(runtime_path, 0o600)
                     except Exception:
                         pass
+                self._runtime_source_sig = sig
             return runtime_path
         except Exception as exc:
             logger.debug(f"Could not prepare writable runtime rclone config: {exc}")

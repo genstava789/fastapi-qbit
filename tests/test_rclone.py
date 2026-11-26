@@ -34,7 +34,10 @@ drive_type = personal
 def isolate_rclone_environment(tmp_path, monkeypatch):
     test_home = tmp_path / "fake_home"
     test_home.mkdir(parents=True, exist_ok=True)
+    test_tmp = tmp_path / "tmp"
+    test_tmp.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(os.path, "expanduser", lambda p: str(test_home / "rclone.conf"))
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(test_tmp))
     monkeypatch.setattr(RcloneService, "_sync_to_system_locations", lambda self, content: None)
 
 
