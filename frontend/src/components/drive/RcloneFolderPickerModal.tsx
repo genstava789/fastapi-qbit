@@ -15,6 +15,7 @@ interface RcloneFolderPickerModalProps {
   open: boolean;
   onClose: () => void;
   remote: string;
+  remoteType?: string | null;
   initialPath?: string;
   onSelect: (path: string) => void;
 }
@@ -23,12 +24,15 @@ export function RcloneFolderPickerModal({
   open,
   onClose,
   remote,
+  remoteType,
   initialPath = "",
   onSelect,
 }: RcloneFolderPickerModalProps) {
   const [currentPath, setCurrentPath] = useState(initialPath);
   const [showNewFolder, setShowNewFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
+  const isS3Remote = remoteType?.toLowerCase() === "s3";
+  const requiresBucket = isS3Remote && !currentPath;
 
   const { data, isLoading } = useRcloneFiles(remote, currentPath, true, open && !!remote);
   const createFolder = useCreateRcloneFolder();
@@ -157,13 +161,16 @@ export function RcloneFolderPickerModal({
         {/* Confirm Select */}
         <button
           type="button"
+          disabled={requiresBucket}
           onClick={() => {
             onSelect(currentPath);
             onClose();
           }}
-          className="w-full min-h-[44px] flex items-center justify-center gap-2 rounded-xl bg-accent hover:bg-accent-hover text-white font-medium text-sm transition-colors"
+          className="w-full min-h-[44px] flex items-center justify-center gap-2 rounded-xl bg-accent hover:bg-accent-hover disabled:opacity-50 disabled:cursor-not-allowed text-white font-medium text-sm transition-colors"
         >
-          Select &ldquo;{currentPath ? `${remote}:${currentPath}` : `${remote}: (Root)`}&rdquo;
+          {requiresBucket
+            ? "Pilih bucket S3 terlebih dahulu"
+            : `Select "${currentPath ? `${remote}:${currentPath}` : `${remote}: (Root)`}"`}
         </button>
       </div>
     </Modal>

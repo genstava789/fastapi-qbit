@@ -27,6 +27,12 @@ type = onedrive
 token = {"access_token":"fake"}
 drive_id = fake-drive-id
 drive_type = personal
+
+[hf]
+type = s3
+provider = Other
+access_key_id = fake-key
+secret_access_key = fake-secret
 """
 
 
@@ -57,12 +63,14 @@ def test_normalize_rclone_url():
 
 def test_parse_rclone_remotes():
     remotes, details = parse_rclone_remotes(SAMPLE_RCLONE_CONF)
-    assert remotes == ["gdrive", "onedrive"]
-    assert len(details) == 2
+    assert remotes == ["gdrive", "onedrive", "hf"]
+    assert len(details) == 3
     assert details[0].name == "gdrive"
     assert details[0].type == "drive"
     assert details[1].name == "onedrive"
     assert details[1].type == "onedrive"
+    assert details[2].name == "hf"
+    assert details[2].type == "s3"
 
 
 def test_validate_rclone_content():
@@ -95,14 +103,14 @@ def test_rclone_service_save_and_status(tmp_path, monkeypatch):
     # Save content
     status = service.save_from_file_content(SAMPLE_RCLONE_CONF)
     assert status.configured is True
-    assert status.remotes == ["gdrive", "onedrive"]
+    assert status.remotes == ["gdrive", "onedrive", "hf"]
     assert status.file_size > 0
     assert os.path.exists(test_conf_path)
 
     # Re-fetch status
     status2 = service.get_config_status()
     assert status2.configured is True
-    assert status2.remotes == ["gdrive", "onedrive"]
+    assert status2.remotes == ["gdrive", "onedrive", "hf"]
 
     # Delete config
     del_status = service.delete_config()
@@ -123,7 +131,7 @@ async def test_rclone_service_save_from_url(tmp_path, monkeypatch):
     with patch("httpx.AsyncClient.get", new=AsyncMock(return_value=mock_resp)):
         res = await service.save_from_url("https://gist.github.com/bob/1234567890abcdef")
         assert res.configured is True
-        assert res.remotes == ["gdrive", "onedrive"]
+        assert res.remotes == ["gdrive", "onedrive", "hf"]
         assert os.path.exists(test_conf_path)
 
 
@@ -195,7 +203,7 @@ async def test_rclone_api_endpoints(monkeypatch, tmp_path):
         assert res.status_code == 200
         data = res.json()
         assert data["configured"] is True
-        assert data["remotes"] == ["gdrive", "onedrive"]
+        assert data["remotes"] == ["gdrive", "onedrive", "hf"]
 
         # 3. GET /config after upload
         res = await client.get("/api/v1/rclone/config")
@@ -251,6 +259,14 @@ async def test_rclone_upload_browse_and_download_validation(monkeypatch, tmp_pat
             json={"remote": "gdrive", "remote_path": "../escape", "file_path": str(sample_file)},
         )
         assert res.status_code == 400
+
+        # S3 remote requires a non-empty bucket/path
+        res = await client.post(
+            "/api/v1/rclone/upload",
+            json={"remote": "hf", "remote_path": "", "file_path": str(sample_file)},
+        )
+        assert res.status_code == 400
+        assert "bucket" in res.json()["detail"].lower()
 
         # 4. Starts upload cleanly with mocked worker
         monkeypatch.setattr(rclone_service, "_resolve_local_path", lambda fp="", torrent_hash=None: str(sample_file))

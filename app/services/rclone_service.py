@@ -395,6 +395,15 @@ class RcloneService:
         conf_path, cfg_status = self._resolve_active_config()
         clean_remote = self._validate_remote(remote, cfg_status.remotes)
         clean_remote_path = self._sanitize_remote_path(remote_path)
+        remote_type = next(
+            (item.type for item in cfg_status.remotes_detail if item.name == clean_remote),
+            None,
+        )
+        if remote_type and remote_type.lower() == "s3" and not clean_remote_path:
+            raise ValueError(
+                f"Remote S3 '{clean_remote}' memerlukan nama bucket/folder tujuan (misal: 'cloud'). "
+                "Silakan pilih bucket atau folder tujuan terlebih dahulu."
+            )
         resolved_local = self._resolve_local_path(file_path, torrent_hash=torrent_hash)
 
         filename = os.path.basename(resolved_local.rstrip("/\\")) or "upload"

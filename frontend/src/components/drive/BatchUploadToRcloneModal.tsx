@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Modal } from "@/components/ui/Modal";
 import { RcloneFolderPickerModal } from "./RcloneFolderPickerModal";
-import { useBatchUploadToRclone, useRcloneConfig } from "@/hooks/useRclone";
+import { useBatchUploadToRclone, useRcloneConfig, useRcloneFiles } from "@/hooks/useRclone";
 import { useAppStore } from "@/stores/appStore";
 import { formatBytes } from "@/lib/utils";
 import type { TorrentItem } from "@/types";
@@ -58,10 +58,28 @@ export function BatchUploadToRcloneModal({
     selectedRemote && remotes.some((r) => r.name === selectedRemote)
       ? selectedRemote
       : initialRemote;
+  const effectiveRemoteObj = remotes.find((r) => r.name === effectiveRemote);
+  const isS3Remote = effectiveRemoteObj?.type?.toLowerCase() === "s3";
 
   const [targetPath, setTargetPath] = useState<string>(rcloneDefaultPath || "");
+  const [userEditedPath, setUserEditedPath] = useState(false);
   const [showFolderPicker, setShowFolderPicker] = useState(false);
   const [setAsDefault, setSetAsDefault] = useState(false);
+
+  const { data: s3RootData, isLoading: s3BucketsLoading } = useRcloneFiles(
+    effectiveRemote,
+    "",
+    true,
+    open && isConfigured && isS3Remote
+  );
+  const s3Buckets = (s3RootData?.items || []).filter((it) => it.is_directory);
+
+  const displayTargetPath =
+    userEditedPath || targetPath.trim()
+      ? targetPath
+      : isS3Remote && s3Buckets.length > 0
+        ? s3Buckets[0].name
+        : "";
 
   const batchUploadMutation = useBatchUploadToRclone();
 
@@ -84,12 +102,13 @@ export function BatchUploadToRcloneModal({
     allSelectedCount && allSelectedCount > uploadItems.length
       ? allSelectedCount - uploadItems.length
       : 0;
+  const cleanTargetPath = displayTargetPath.trim().replace(/^\/+|\/+$/g, "");
+  const missingS3Bucket = isS3Remote && !cleanTargetPath;
 
   const handleUpload = () => {
-    if (!isConfigured || !effectiveRemote || uploadItems.length === 0) return;
-    const cleanPath = targetPath.trim().replace(/^\/+|\/+$/g, "");
+    if (!isConfigured || !effectiveRemote || uploadItems.length === 0 || missingS3Bucket) return;
     if (setAsDefault) {
-      setRcloneDefaultTarget(effectiveRemote, cleanPath);
+      setRcloneDefaultTarget(effectiveRemote, cleanTargetPath);
     }
 
     batchUploadMutation.mutate(
@@ -100,7 +119,7 @@ export function BatchUploadToRcloneModal({
           name: it.name,
         })),
         remote: effectiveRemote,
-        remotePath: cleanPath,
+        remotePath: cleanTargetPath,
       },
       {
         onSuccess: (data) => {
@@ -226,6 +245,7 @@ export function BatchUploadToRcloneModal({
                   onChange={(e) => {
                     setSelectedRemote(e.target.value);
                     setTargetPath("");
+                    setUserEditedPath(false);
                   }}
                   disabled={batchUploadMutation.isPending}
                   className="w-full min-h-[42px] pl-10 pr-4 rounded-xl bg-surface-elevated border border-glass-border text-sm text-text-primary focus:outline-none focus:ring-2 focus:ring-accent/40"
@@ -242,15 +262,18 @@ export function BatchUploadToRcloneModal({
 
             <div className="space-y-1.5">
               <p className="text-xs uppercase tracking-wider text-text-muted font-semibold">
-                Target Folder in Remote
+                {isS3Remote ? "Target Bucket / Folder (Wajib untuk S3)" : "Target Folder in Remote"}
               </p>
               <div className="flex items-center gap-2">
                 <input
                   type="text"
-                  value={targetPath}
-                  onChange={(e) => setTargetPath(e.target.value)}
+                  value={displayTargetPath}
+                  onChange={(e) => {
+                    setUserEditedPath(true);
+                    setTargetPath(e.target.value);
+                  }}
                   disabled={batchUploadMutation.isPending}
-                  placeholder="Optional subpath (empty = root)"
+                  placeholder={isS3Remote ? "Nama bucket S3 (misal: cloud)" : "Optional subpath (empty = root)"}
                   className="flex-1 min-h-[42px] px-3.5 rounded-xl bg-surface-elevated border border-glass-border text-sm font-mono text-text-primary placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-accent/40"
                 />
                 <button
@@ -263,6 +286,36 @@ export function BatchUploadToRcloneModal({
                   <span>Browse</span>
                 </button>
               </div>
+
+              {isS3Remote && (
+                <div className="flex items-center flex-wrap gap-1.5">
+                  {s3BucketsLoading ? (
+                    <span className="text-[11px] text-text-muted inline-flex items-center gap-1">
+                      <Loader2 className="w-3 h-3 animate-spin" /> Memuat bucket...
+                    </span>
+                  ) : (
+                    s3Buckets.map((b) => (
+                      <button
+                        key={b.name}
+                        type="button"
+                        onClick={() => {
+                          setUserEditedPath(true);
+                          setTargetPath(b.name);
+                        }}
+                        className="px-2 py-0.5 rounded-md text-[11px] font-mono bg-sky-500/10 text-sky-400 border border-sky-500/25 hover:bg-sky-500/20 transition-colors"
+                      >
+                        {b.name}
+                      </button>
+                    ))
+                  )}
+                </div>
+              )}
+
+              {missingS3Bucket && (
+                <p className="text-[11px] text-amber-400">
+                  Remote S3 memerlukan nama bucket tujuan agar upload tidak gagal.
+                </p>
+              )}
             </div>
 
             <label className="flex items-center gap-3 min-h-[40px] px-1 cursor-pointer">
@@ -282,7 +335,10 @@ export function BatchUploadToRcloneModal({
               type="button"
               onClick={handleUpload}
               disabled={
-                batchUploadMutation.isPending || uploadItems.length === 0 || !effectiveRemote
+                batchUploadMutation.isPending ||
+                uploadItems.length === 0 ||
+                !effectiveRemote ||
+                missingS3Bucket
               }
               className="w-full min-h-[44px] flex items-center justify-center gap-2 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-medium text-sm transition-colors shadow-lg shadow-sky-500/20"
             >
@@ -308,8 +364,12 @@ export function BatchUploadToRcloneModal({
           open={showFolderPicker}
           onClose={() => setShowFolderPicker(false)}
           remote={effectiveRemote}
-          initialPath={targetPath.trim().replace(/^\/+|\/+$/g, "")}
-          onSelect={(path) => setTargetPath(path)}
+          remoteType={effectiveRemoteObj?.type}
+          initialPath={cleanTargetPath}
+          onSelect={(path) => {
+            setUserEditedPath(true);
+            setTargetPath(path);
+          }}
         />
       )}
     </>
