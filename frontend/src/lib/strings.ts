@@ -56,6 +56,11 @@ export const UI_STRINGS = {
     },
     sortAsc: "A-Z / Min",
     sortDesc: "Z-A / Max",
+    sortDirectionLabels: {
+      name: { asc: "A-Z", desc: "Z-A" },
+      size: { asc: "Min", desc: "Max" },
+      date: { asc: "Oldest", desc: "Newest" },
+    },
     listViewTitle: "List View",
     listViewAria: "List View",
     gridViewTitle: "Grid View",

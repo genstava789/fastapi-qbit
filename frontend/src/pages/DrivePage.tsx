@@ -15,6 +15,12 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useActiveInstance } from "@/hooks/useTorrents";
 import { useAppStore } from "@/stores/appStore";
 import { formatBytes, formatCompactDate, cn } from "@/lib/utils";
+import {
+  getDefaultDriveSortDir,
+  sortDriveItems,
+  type DriveSortDir as SortDir,
+  type DriveSortField as SortField,
+} from "@/lib/driveSort";
 import { UI_STRINGS } from "@/lib/strings";
 import { ListSkeleton, Skeleton } from "@/components/ui";
 import {
@@ -90,25 +96,7 @@ function getFileIcon(mimeType: string, compact = false) {
   return <File className={cn(size, "text-accent flex-shrink-0")} />;
 }
 
-type SortField = "name" | "size" | "date";
-type SortDir = "asc" | "desc";
 type ViewMode = "list" | "grid";
-
-function sortItems(items: DriveFileItem[], field: SortField, dir: SortDir): DriveFileItem[] {
-  const multiplier = dir === "asc" ? 1 : -1;
-  return [...items].sort((a, b) => {
-    if (field === "name") {
-      return multiplier * a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
-    }
-    if (field === "size") {
-      return multiplier * ((a.size ?? 0) - (b.size ?? 0));
-    }
-    // date
-    const da = a.modifiedTime ? new Date(a.modifiedTime).getTime() : 0;
-    const db = b.modifiedTime ? new Date(b.modifiedTime).getTime() : 0;
-    return multiplier * (da - db);
-  });
-}
 
 // ---------------------------------------------------------------------------
 // Main DrivePage Component
@@ -395,7 +383,7 @@ export function DrivePage() {
       setSortDir((d) => (d === "asc" ? "desc" : "asc"));
     } else {
       setSortField(field);
-      setSortDir("asc");
+      setSortDir(getDefaultDriveSortDir(field));
     }
     setShowSortMenu(false);
   };
@@ -408,12 +396,12 @@ export function DrivePage() {
       ? filesData.files.filter((f) => f.name.toLowerCase().includes(q))
       : filesData.files;
 
-    const folders = sortItems(
+    const folders = sortDriveItems(
       all.filter((f) => f.mimeType === "application/vnd.google-apps.folder"),
       sortField,
       sortDir
     );
-    const files = sortItems(
+    const files = sortDriveItems(
       all.filter((f) => f.mimeType !== "application/vnd.google-apps.folder"),
       sortField,
       sortDir
@@ -771,7 +759,7 @@ export function DrivePage() {
                             <span>{label}</span>
                             {sortField === f && (
                               <span className="text-[10px] text-accent font-bold">
-                                {sortDir === "asc" ? S.sortAsc : S.sortDesc}
+                                {S.sortDirectionLabels[f][sortDir]}
                               </span>
                             )}
                           </button>
