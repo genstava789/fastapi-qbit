@@ -28,6 +28,9 @@ import {
   Copy,
   Check,
   RotateCcw,
+  Maximize2,
+  Minimize2,
+  WrapText,
 } from "lucide-react";
 import type { Instance, RcloneConfigResponse } from "@/types";
 import { RcloneApi } from "@/api/client";
@@ -68,7 +71,7 @@ function SystemResourcesCard() {
       : "bg-emerald-500";
 
   return (
-    <div className="glass rounded-xl p-5 space-y-4">
+    <div className="glass rounded-xl p-3.5 sm:p-5 space-y-4 min-w-0 overflow-hidden">
       {/* Header Kartu */}
       <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-glass-border">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -228,11 +231,15 @@ function RcloneConfigCard() {
   const [editorContent, setEditorContent] = useState("");
   const [isSavingEditor, setIsSavingEditor] = useState(false);
   const [copiedConfig, setCopiedConfig] = useState(false);
+  const [isEditorExpanded, setIsEditorExpanded] = useState(false);
+  const [isWordWrap, setIsWordWrap] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{
     type: "success" | "error";
     text: string;
   } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const gutterRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const api = useMemo(() => {
     if (!activeInstance) return null;
@@ -418,6 +425,14 @@ function RcloneConfigCard() {
     setTimeout(() => setCopiedConfig(false), 1800);
   };
 
+  const handleEditorScroll = () => {
+    if (gutterRef.current && textareaRef.current) {
+      gutterRef.current.scrollTop = textareaRef.current.scrollTop;
+    }
+  };
+
+  const compactEditorHeightPx = Math.min(240, Math.max(112, editorLines.length * 20 + 28));
+
   const handleDelete = async () => {
     if (!api) return;
     if (
@@ -453,7 +468,7 @@ function RcloneConfigCard() {
   };
 
   return (
-    <div className="glass rounded-xl p-5 space-y-4">
+    <div className="glass rounded-xl p-3.5 sm:p-5 space-y-4 min-w-0 overflow-hidden">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-glass-border">
         <div className="flex items-center gap-2 min-w-0">
@@ -510,7 +525,7 @@ function RcloneConfigCard() {
 
       {/* Configured Details */}
       {config?.configured && (
-        <div className="space-y-3 p-4 rounded-xl bg-surface-elevated/70 border border-glass-border">
+        <div className="space-y-3 p-3 sm:p-4 rounded-xl bg-surface-elevated/70 border border-glass-border min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs sm:text-sm font-medium text-text-primary">
               Configured Remotes
@@ -570,30 +585,65 @@ function RcloneConfigCard() {
           )}
 
           {/* Code Editor Preview & Inline Edit for rclone.conf */}
-          <div className="pt-2 space-y-2">
-            <div className="rounded-xl border border-glass-border bg-[#0b0f19] overflow-hidden shadow-inner">
-              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-surface-elevated/90 border-b border-glass-border">
-                <div className="flex items-center gap-2 text-xs">
-                  <Code2 className="w-3.5 h-3.5 text-accent" />
-                  <span className="font-mono font-semibold text-text-primary">
+          <div className="pt-1.5 space-y-2 min-w-0">
+            <div className="rounded-xl border border-glass-border bg-[#0b0f19] overflow-hidden shadow-inner min-w-0">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-2.5 sm:px-3 py-2 bg-surface-elevated/90 border-b border-glass-border">
+                <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 text-xs">
+                  <Code2 className="w-3.5 h-3.5 text-accent flex-shrink-0" />
+                  <span className="font-mono font-semibold text-text-primary truncate">
                     rclone.conf
                   </span>
-                  <span className="text-[11px] text-text-muted font-mono">
+                  <span className="text-[11px] text-text-muted font-mono flex-shrink-0">
                     {editorLines.length} lines
                   </span>
                   {isEditorDirty && (
-                    <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-500/15 text-amber-300 border border-amber-500/25">
+                    <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-500/15 text-amber-300 border border-amber-500/25 flex-shrink-0">
                       Unsaved
                     </span>
                   )}
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 flex-wrap sm:flex-nowrap sm:justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setIsWordWrap((v) => !v)}
+                    aria-pressed={isWordWrap}
+                    title={isWordWrap ? "Disable word wrap" : "Enable word wrap"}
+                    aria-label={isWordWrap ? "Disable word wrap" : "Enable word wrap"}
+                    className={`inline-flex items-center justify-center gap-1 h-8 sm:h-7 px-2 rounded-lg border text-xs sm:text-[11px] transition-colors ${
+                      isWordWrap
+                        ? "bg-accent/20 border-accent/40 text-accent"
+                        : "bg-surface-elevated border-glass-border hover:bg-glass-hover text-text-secondary hover:text-text-primary"
+                    }`}
+                  >
+                    <WrapText className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
+                    <span className="sr-only sm:not-sr-only">Wrap</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setIsEditorExpanded((v) => !v)}
+                    aria-pressed={isEditorExpanded}
+                    title={isEditorExpanded ? "Perkecil editor" : "Perluas editor"}
+                    aria-label={isEditorExpanded ? "Perkecil editor" : "Perluas editor"}
+                    className={`inline-flex items-center justify-center w-8 h-8 sm:w-7 sm:h-7 rounded-lg border transition-colors ${
+                      isEditorExpanded
+                        ? "bg-accent/20 border-accent/40 text-accent"
+                        : "bg-surface-elevated border-glass-border hover:bg-glass-hover text-text-secondary hover:text-text-primary"
+                    }`}
+                  >
+                    {isEditorExpanded ? (
+                      <Minimize2 className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
+                    ) : (
+                      <Maximize2 className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
+                    )}
+                  </button>
+
                   <button
                     type="button"
                     onClick={handleCopyEditorConfig}
                     disabled={!editorContent}
-                    className="inline-flex items-center gap-1 h-7 px-2 rounded-lg bg-surface-elevated border border-glass-border hover:bg-glass-hover text-[11px] text-text-secondary hover:text-text-primary transition-colors disabled:opacity-40"
+                    className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1 h-8 sm:h-7 px-2.5 sm:px-2 rounded-lg bg-surface-elevated border border-glass-border hover:bg-glass-hover text-xs sm:text-[11px] text-text-secondary hover:text-text-primary transition-colors disabled:opacity-40"
                     title="Copy rclone.conf"
                   >
                     {copiedConfig ? (
@@ -609,7 +659,7 @@ function RcloneConfigCard() {
                       type="button"
                       onClick={() => setEditorContent(savedContent)}
                       disabled={isSavingEditor}
-                      className="inline-flex items-center gap-1 h-7 px-2 rounded-lg bg-surface-elevated border border-glass-border hover:bg-glass-hover text-[11px] text-text-secondary hover:text-text-primary transition-colors"
+                      className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1 h-8 sm:h-7 px-2.5 sm:px-2 rounded-lg bg-surface-elevated border border-glass-border hover:bg-glass-hover text-xs sm:text-[11px] text-text-secondary hover:text-text-primary transition-colors"
                       title="Reset changes"
                     >
                       <RotateCcw className="w-3 h-3" />
@@ -623,6 +673,7 @@ function RcloneConfigCard() {
                     size="sm"
                     onClick={handleSaveEditorContent}
                     disabled={!isEditorDirty || isSavingEditor || !editorContent.trim()}
+                    className="flex-1 sm:flex-initial h-8 sm:h-7"
                     icon={
                       isSavingEditor ? (
                         <RefreshCw className="w-3 h-3 animate-spin" />
@@ -636,22 +687,49 @@ function RcloneConfigCard() {
                 </div>
               </div>
 
-              <div className="flex max-h-72 overflow-y-auto font-mono text-xs leading-5">
-                <div
-                  aria-hidden="true"
-                  className="select-none py-3 px-2.5 text-right text-text-muted/50 bg-[#080b13] border-r border-glass-border/60 min-w-[2.5rem]"
-                >
-                  {editorLines.map((_, idx) => (
-                    <div key={idx}>{idx + 1}</div>
-                  ))}
-                </div>
+              <div
+                style={
+                  !isEditorExpanded && !isWordWrap
+                    ? { height: `${compactEditorHeightPx}px` }
+                    : undefined
+                }
+                className={`flex min-w-0 overflow-hidden font-mono text-[11px] sm:text-xs leading-5 ${
+                  isEditorExpanded
+                    ? "h-[52vh] min-h-[240px] max-h-[480px]"
+                    : isWordWrap
+                      ? "h-[200px] sm:h-[240px]"
+                      : "max-h-[200px] sm:max-h-[240px]"
+                }`}
+              >
+                {!isWordWrap && (
+                  <div
+                    ref={gutterRef}
+                    aria-hidden="true"
+                    className="select-none overflow-hidden py-3 pb-8 px-2 sm:px-2.5 text-right text-text-muted/50 bg-[#080b13] border-r border-glass-border/60 min-w-[2.1rem] sm:min-w-[2.5rem] flex-shrink-0"
+                  >
+                    {editorLines.map((_, idx) => (
+                      <div key={idx} className="h-5 leading-5">
+                        {idx + 1}
+                      </div>
+                    ))}
+                  </div>
+                )}
                 <textarea
+                  ref={textareaRef}
                   value={editorContent}
                   onChange={(e) => setEditorContent(e.target.value)}
+                  onScroll={handleEditorScroll}
+                  wrap={isWordWrap ? "soft" : "off"}
                   spellCheck={false}
-                  rows={Math.min(16, Math.max(6, editorLines.length))}
+                  autoCapitalize="none"
+                  autoComplete="off"
+                  autoCorrect="off"
                   aria-label="rclone.conf code editor"
-                  className="w-full flex-1 py-3 px-3 bg-transparent text-slate-200 focus:outline-none resize-y whitespace-pre overflow-x-auto leading-5"
+                  className={`h-full w-full min-w-0 flex-1 py-3 px-2.5 sm:px-3 bg-transparent text-slate-200 focus:outline-none resize-none leading-5 overflow-y-auto ${
+                    isWordWrap
+                      ? "whitespace-pre-wrap break-all overflow-x-hidden"
+                      : "whitespace-pre overflow-x-auto"
+                  }`}
                 />
               </div>
             </div>
