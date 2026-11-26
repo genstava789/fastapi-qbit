@@ -19,3 +19,48 @@ class RcloneConfigResponse(BaseModel):
 
 class RcloneUrlRequest(BaseModel):
     url: str = Field(..., min_length=1, description="Raw GitHub, Gist, or direct URL containing rclone.conf content")
+
+
+class RcloneUploadRequest(BaseModel):
+    remote: str = Field(..., min_length=1, description="Target rclone remote name")
+    remote_path: str = Field(default="", description="Target folder path inside the rclone remote")
+    file_path: Optional[str] = Field(default=None, description="Local file or folder path on the server")
+    torrent_hash: Optional[str] = Field(default=None, description="Optional qBittorrent torrent hash")
+
+
+class RcloneUploadProgress(BaseModel):
+    upload_id: str
+    filename: str
+    remote: str
+    remote_path: str
+    target_spec: str
+    progress_percent: float
+    status: str
+    bytes_uploaded: int
+    total_bytes: int
+    speed_bytes_sec: float = 0.0
+    torrent_hash: Optional[str] = None
+    file_path: Optional[str] = None
+    error: Optional[str] = None
+
+
+class RcloneFileItem(BaseModel):
+    name: str
+    path: str
+    size: int = 0
+    modified: Optional[str] = None
+    is_directory: bool = False
+    mime_type: Optional[str] = None
+
+
+class RcloneListResponse(BaseModel):
+    remote: str
+    remote_type: Optional[str] = None
+    current_path: str = ""
+    parent_path: Optional[str] = None
+    items: List[RcloneFileItem] = Field(default_factory=list)
+
+
+class RcloneMkdirRequest(BaseModel):
+    remote: str = Field(..., min_length=1, description="Target rclone remote name")
+    path: str = Field(..., min_length=1, description="Folder path to create inside the remote")

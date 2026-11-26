@@ -10,7 +10,7 @@ import {
   useRenameDriveFile,
   useBatchDeleteDriveFiles,
 } from "@/hooks/useDrive";
-import { directExchangeAuthCode, directDownloadFile } from "@/api/gdriveDirect";
+import { directExchangeAuthCode, directDownloadFile, directGetFileMeta } from "@/api/gdriveDirect";
 import { useQueryClient } from "@tanstack/react-query";
 import { useActiveInstance } from "@/hooks/useTorrents";
 import { useAppStore } from "@/stores/appStore";
@@ -113,13 +113,15 @@ export function DrivePage() {
   // Single Source of Truth: derive folderId directly from URL params/query (?folder=...)
   const { folderId: routeFolderId } = useParams<{ folderId?: string }>();
   const folderId = (routeFolderId || searchParams.get("folder") || "root").trim() || "root";
+  const highlightId = searchParams.get("highlight") || "";
+  const urlSearchQuery = searchParams.get("q") || "";
   const isRootFolder = folderId === "root";
   const locationFolderName = (location.state as { folderName?: string } | null)?.folderName;
 
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [searchState, setSearchState] = useState<{ folderId: string; query: string }>({
     folderId,
-    query: "",
+    query: urlSearchQuery,
   });
   const searchQuery = searchState.folderId === folderId ? searchState.query : "";
   const setSearchQuery = (query: string) => setSearchState({ folderId, query });
@@ -176,6 +178,39 @@ export function DrivePage() {
 
   const { data: authStatus, isLoading: authLoading } = useDriveAuthStatus();
   const isAuthenticated = !!authStatus?.authenticated;
+
+  // Deep-link ?file=<fileId> from Torrent "Open File" -> open folder or highlight file directly in /drive
+  useEffect(() => {
+    const fileParam = searchParams.get("file");
+    if (!fileParam || !isAuthenticated) return;
+    let cancelled = false;
+    directGetFileMeta(fileParam)
+      .then((meta) => {
+        if (cancelled) return;
+        if (meta.mimeType === "application/vnd.google-apps.folder") {
+          navigate(`/drive?folder=${encodeURIComponent(meta.id)}`, {
+            replace: true,
+            state: { folderName: meta.name },
+          });
+        } else {
+          const parentId = meta.parents?.[0];
+          const params = new URLSearchParams();
+          if (parentId && parentId !== "root") {
+            params.set("folder", parentId);
+          }
+          params.set("highlight", meta.id);
+          navigate(`/drive?${params.toString()}`, { replace: true });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          toast.error("File tidak ditemukan di Google Drive");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [searchParams, isAuthenticated, navigate]);
 
   // Auto-exchange OAuth code if redirected with ?code=...
   useEffect(() => {
@@ -936,6 +971,7 @@ export function DrivePage() {
               {/* Files */}
               {filteredItems.files.map((file) => {
                 const isSelected = selectedIds.has(file.id);
+                const isHighlighted = !!highlightId && highlightId === file.id;
                 return (
                   <div
                     key={file.id}
@@ -950,7 +986,9 @@ export function DrivePage() {
                       "flex items-center justify-between gap-3 px-3 sm:px-4 py-2.5 min-h-[48px] transition-colors group cursor-pointer",
                       isSelected
                         ? "bg-accent/15 border-l-2 border-l-accent"
-                        : "hover:bg-glass-hover/40 border-l-2 border-l-transparent"
+                        : isHighlighted
+                          ? "bg-emerald-500/10 border-l-2 border-l-emerald-400"
+                          : "hover:bg-glass-hover/40 border-l-2 border-l-transparent"
                     )}
                   >
                     <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -1106,6 +1144,7 @@ export function DrivePage() {
               {/* Files */}
               {filteredItems.files.map((file) => {
                 const isSelected = selectedIds.has(file.id);
+                const isHighlighted = !!highlightId && highlightId === file.id;
                 return (
                   <div
                     key={file.id}
@@ -1120,7 +1159,9 @@ export function DrivePage() {
                       "glass rounded-xl border cursor-pointer p-3 space-y-2 transition-all group hover:shadow-md",
                       isSelected
                         ? "border-accent bg-accent/15 ring-2 ring-accent/30"
-                        : "border-glass-border hover:border-glass-border/80 hover:bg-glass-hover/40"
+                        : isHighlighted
+                          ? "border-emerald-400 bg-emerald-500/10 ring-2 ring-emerald-400/30"
+                          : "border-glass-border hover:border-glass-border/80 hover:bg-glass-hover/40"
                     )}
                   >
                     <div className="flex items-start justify-between">

@@ -1,4 +1,5 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useAppStore } from "@/stores/appStore";
 import { useActiveInstance, useSystemStats, useHealth } from "@/hooks/useTorrents";
 import { formatBytes, formatUptime } from "@/lib/utils";
@@ -212,6 +213,7 @@ function SystemResourcesCard() {
 
 function RcloneConfigCard() {
   const activeInstance = useActiveInstance();
+  const qc = useQueryClient();
   const [config, setConfig] = useState<RcloneConfigResponse | null>(null);
   const [isFetching, setIsFetching] = useState(false);
   const [activeTab, setActiveTab] = useState<"url" | "upload">("url");
@@ -273,6 +275,8 @@ function RcloneConfigCard() {
     try {
       const res = await api.saveConfigFromUrl(urlInput.trim());
       setConfig(res);
+      qc.invalidateQueries({ queryKey: ["rclone-config"] });
+      qc.invalidateQueries({ queryKey: ["rclone-files"] });
       setStatusMessage({
         type: "success",
         text:
@@ -301,6 +305,8 @@ function RcloneConfigCard() {
     try {
       const res = await api.uploadConfigFile(selectedFile);
       setConfig(res);
+      qc.invalidateQueries({ queryKey: ["rclone-config"] });
+      qc.invalidateQueries({ queryKey: ["rclone-files"] });
       setStatusMessage({
         type: "success",
         text:
@@ -335,6 +341,8 @@ function RcloneConfigCard() {
     try {
       const res = await api.deleteConfig();
       setConfig(res);
+      qc.invalidateQueries({ queryKey: ["rclone-config"] });
+      qc.invalidateQueries({ queryKey: ["rclone-files"] });
       setStatusMessage({
         type: "success",
         text: "Konfigurasi rclone berhasil dihapus.",

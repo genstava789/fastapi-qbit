@@ -22,6 +22,8 @@ import type {
   ProwlarrSearchResult,
   ProwlarrTestResponse,
   RcloneConfigResponse,
+  RcloneListResponse,
+  RcloneUploadProgress,
 } from "@/types";
 
 export function createApiClient(baseUrl: string, apiPrefix = "/api/v1"): AxiosInstance {
@@ -522,6 +524,74 @@ export class RcloneApi {
   async deleteConfig(): Promise<RcloneConfigResponse> {
     const { data } = await this.client.delete<RcloneConfigResponse>("/rclone/config");
     return data;
+  }
+
+  async startUpload(payload: {
+    remote: string;
+    remote_path?: string;
+    file_path?: string;
+    torrent_hash?: string;
+  }): Promise<{ success: boolean; upload_id: string; message: string }> {
+    const { data } = await this.client.post<{
+      success: boolean;
+      upload_id: string;
+      message: string;
+    }>("/rclone/upload", {
+      remote: payload.remote,
+      remote_path: payload.remote_path ?? "",
+      file_path: payload.file_path,
+      torrent_hash: payload.torrent_hash,
+    });
+    return data;
+  }
+
+  async listUploads(): Promise<RcloneUploadProgress[]> {
+    const { data } = await this.client.get<RcloneUploadProgress[]>("/rclone/uploads");
+    return data;
+  }
+
+  async getUploadProgress(uploadId: string): Promise<RcloneUploadProgress> {
+    const { data } = await this.client.get<RcloneUploadProgress>(
+      `/rclone/upload/${uploadId}/progress`
+    );
+    return data;
+  }
+
+  async clearCompletedUploads(): Promise<{ success: boolean; cleared_count: number }> {
+    const { data } = await this.client.delete<{ success: boolean; cleared_count: number }>(
+      "/rclone/uploads/completed"
+    );
+    return data;
+  }
+
+  async listFiles(
+    remote: string,
+    path = "",
+    dirsOnly = false
+  ): Promise<RcloneListResponse> {
+    const { data } = await this.client.get<RcloneListResponse>("/rclone/files", {
+      params: { remote, path, dirs_only: dirsOnly },
+      timeout: 35000,
+    });
+    return data;
+  }
+
+  async createFolder(
+    remote: string,
+    path: string
+  ): Promise<{ success: boolean; remote: string; path: string }> {
+    const { data } = await this.client.post<{
+      success: boolean;
+      remote: string;
+      path: string;
+    }>("/rclone/mkdir", { remote, path }, { timeout: 25000 });
+    return data;
+  }
+
+  getDownloadUrl(remote: string, path: string): string {
+    const base = this.client.defaults.baseURL || "";
+    const params = new URLSearchParams({ remote, path });
+    return `${base}/rclone/download?${params.toString()}`;
   }
 }
 

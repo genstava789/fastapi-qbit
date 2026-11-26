@@ -265,6 +265,39 @@ export interface RcloneUrlPayload {
   url: string;
 }
 
+export interface RcloneUploadProgress {
+  upload_id: string;
+  filename: string;
+  remote: string;
+  remote_path: string;
+  target_spec: string;
+  progress_percent: number;
+  status: string;
+  bytes_uploaded: number;
+  total_bytes: number;
+  speed_bytes_sec: number;
+  torrent_hash?: string | null;
+  file_path?: string | null;
+  error?: string | null;
+}
+
+export interface RcloneFileItem {
+  name: string;
+  path: string;
+  size: number;
+  modified?: string | null;
+  is_directory: boolean;
+  mime_type?: string | null;
+}
+
+export interface RcloneListResponse {
+  remote: string;
+  remote_type?: string | null;
+  current_path: string;
+  parent_path?: string | null;
+  items: RcloneFileItem[];
+}
+
 export type SortDirection = "asc" | "desc";
 export type TorrentFilter =
   | "all"

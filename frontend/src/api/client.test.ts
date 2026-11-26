@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import axios from "axios";
-import { QbitApi, DriveApi } from "./client";
+import { QbitApi, DriveApi, RcloneApi } from "./client";
 
 vi.mock("axios", () => {
   const mockAxiosInstance = {
@@ -249,6 +249,50 @@ describe("DriveApi client", () => {
     const cancelRes = await driveApi.cancelDownloadToServer("t1");
     expect(mockClient.delete).toHaveBeenCalledWith("/drive/downloads-to-server/t1");
     expect(cancelRes.success).toBe(true);
+  });
+});
+
+describe("RcloneApi client", () => {
+  let rcloneApi: RcloneApi;
+  let mockClient: any;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    rcloneApi = new RcloneApi("https://keen-shore.nyc.boxd.sh", "/api/v1");
+    mockClient = (axios.create as any).mock.results[0].value;
+  });
+
+  it("starts rclone upload, lists remote files, and builds direct download URL", async () => {
+    mockClient.post.mockResolvedValueOnce({
+      data: { success: true, upload_id: "up-1", message: "Rclone upload started." },
+    });
+    const upRes = await rcloneApi.startUpload({
+      remote: "gdrive",
+      remote_path: "Movies",
+      file_path: "/downloads/ubuntu.iso",
+      torrent_hash: "abc123",
+    });
+    expect(mockClient.post).toHaveBeenCalledWith("/rclone/upload", {
+      remote: "gdrive",
+      remote_path: "Movies",
+      file_path: "/downloads/ubuntu.iso",
+      torrent_hash: "abc123",
+    });
+    expect(upRes.upload_id).toBe("up-1");
+
+    mockClient.get.mockResolvedValueOnce({
+      data: { remote: "gdrive", current_path: "Movies", items: [] },
+    });
+    const listRes = await rcloneApi.listFiles("gdrive", "Movies", false);
+    expect(mockClient.get).toHaveBeenCalledWith("/rclone/files", {
+      params: { remote: "gdrive", path: "Movies", dirs_only: false },
+      timeout: 35000,
+    });
+    expect(listRes.remote).toBe("gdrive");
+
+    expect(rcloneApi.getDownloadUrl("gdrive", "Movies/ubuntu.iso")).toBe(
+      "https://keen-shore.nyc.boxd.sh/api/v1/rclone/download?remote=gdrive&path=Movies%2Fubuntu.iso"
+    );
   });
 });
 

@@ -1,4 +1,5 @@
 import { useState, useMemo, useRef, useEffect, useCallback } from "react";
+import { useNavigate } from "react-router-dom";
 import { cn } from "@/lib/utils";
 import {
   formatBytes,
@@ -33,11 +34,19 @@ import {
   ChevronRight,
   UploadCloud,
   Users,
+  Server,
+  ExternalLink,
 } from "lucide-react";
-import type { TorrentItem, SortDirection, DriveUploadProgress } from "@/types";
+import type {
+  TorrentItem,
+  SortDirection,
+  DriveUploadProgress,
+  RcloneUploadProgress,
+} from "@/types";
 import { TorrentDetailModal } from "./TorrentDetailModal";
 import { useDriveAuthStatus, useDriveUploads } from "@/hooks/useDrive";
-import { DriveAuthModal, UploadToDriveModal } from "@/components/drive";
+import { useRcloneConfig, useRcloneUploads } from "@/hooks/useRclone";
+import { DriveAuthModal, UploadToDriveModal, UploadToRcloneModal } from "@/components/drive";
 import toast from "react-hot-toast";
 
 const PAGE_SIZE = 10;
@@ -89,6 +98,15 @@ interface MobileTorrentCardProps {
   ratio: string;
   activeDriveUpload?: DriveUploadProgress;
   completedDriveUpload?: { filename: string; drive_file_id?: string; completed_at?: number };
+  activeRcloneUpload?: RcloneUploadProgress;
+  completedRcloneUpload?: {
+    filename: string;
+    remote: string;
+    remote_path: string;
+    target_spec: string;
+    completed_at?: number;
+  };
+  onOpenDriveFile: () => void;
   isSelected: boolean;
   isSelectMode: boolean;
   onEnterSelectMode?: () => void;
@@ -104,6 +122,9 @@ function MobileTorrentCard({
   ratio,
   activeDriveUpload,
   completedDriveUpload,
+  activeRcloneUpload,
+  completedRcloneUpload,
+  onOpenDriveFile,
   isSelected,
   isSelectMode,
   onEnterSelectMode,
@@ -241,21 +262,40 @@ function MobileTorrentCard({
 
             {/* In Drive badge if already uploaded */}
             {!activeDriveUpload && completedDriveUpload && (
-              <a
-                href={
-                  completedDriveUpload.drive_file_id
-                    ? `https://drive.google.com/open?id=${completedDriveUpload.drive_file_id}`
-                    : `https://drive.google.com/drive/search?q=${encodeURIComponent(torrent.name)}`
-                }
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={(e) => e.stopPropagation()}
-                title="Uploaded to Google Drive - Click to open"
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenDriveFile();
+                }}
+                title="Uploaded to Google Drive - Open File in /drive"
                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-success/15 text-success border border-success/30 hover:bg-success/25 transition-colors"
               >
                 <Check className="w-3 h-3 stroke-[3]" />
                 <span>In Drive</span>
-              </a>
+              </button>
+            )}
+
+            {/* Active Rclone upload badge */}
+            {activeRcloneUpload && (
+              <Badge
+                variant="info"
+                className="gap-1 animate-pulse font-mono text-[11px] bg-sky-500/20 border-sky-500/40 text-sky-400"
+              >
+                <Server className="w-3.5 h-3.5 animate-pulse" />
+                <span>Rclone {Math.round(activeRcloneUpload.progress_percent)}%</span>
+              </Badge>
+            )}
+
+            {/* In Rclone badge if already uploaded */}
+            {!activeRcloneUpload && completedRcloneUpload && (
+              <span
+                title={`Uploaded via Rclone to ${completedRcloneUpload.target_spec}`}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-sky-500/15 text-sky-400 border border-sky-500/30"
+              >
+                <Server className="w-3 h-3" />
+                <span>Rclone: {completedRcloneUpload.remote}</span>
+              </span>
             )}
           </div>
         </div>
@@ -376,6 +416,7 @@ export function TorrentTable({
   sortDir: controlledSortDir,
   onSortChange,
 }: TorrentTableProps) {
+  const navigate = useNavigate();
   const searchQuery = useAppStore((s) => s.searchQuery);
   const selectedTorrents = useAppStore((s) => s.selectedTorrents);
   const toggleSelection = useAppStore((s) => s.toggleTorrentSelection);
@@ -436,6 +477,14 @@ export function TorrentTable({
   const completedDriveUploads = useAppStore((s) => s.completedDriveUploads);
   const markDriveUploadCompleted = useAppStore((s) => s.markDriveUploadCompleted);
 
+  const { data: rcloneConfig } = useRcloneConfig();
+  const { data: rcloneUploads } = useRcloneUploads();
+  const completedRcloneUploads = useAppStore((s) => s.completedRcloneUploads);
+  const markRcloneUploadCompleted = useAppStore((s) => s.markRcloneUploadCompleted);
+  const isRcloneConfigured = Boolean(
+    rcloneConfig?.configured && (rcloneConfig?.remotes?.length ?? 0) > 0
+  );
+
   // Sync any completed uploads to store so badges persist
   useEffect(() => {
     if (!driveUploads || driveUploads.length === 0) return;
@@ -449,6 +498,21 @@ export function TorrentTable({
       }
     }
   }, [driveUploads, markDriveUploadCompleted]);
+
+  useEffect(() => {
+    if (!rcloneUploads || rcloneUploads.length === 0) return;
+    for (const up of rcloneUploads) {
+      if (up.status === "completed") {
+        markRcloneUploadCompleted({
+          filename: up.filename,
+          torrent_hash: up.torrent_hash || undefined,
+          remote: up.remote,
+          remote_path: up.remote_path,
+          target_spec: up.target_spec,
+        });
+      }
+    }
+  }, [rcloneUploads, markRcloneUploadCompleted]);
 
   const getDriveInfo = useCallback(
     (t: TorrentItem) => {
@@ -475,9 +539,53 @@ export function TorrentTable({
     [driveUploads, completedDriveUploads]
   );
 
+  const getRcloneInfo = useCallback(
+    (t: TorrentItem) => {
+      const active = rcloneUploads?.find(
+        (up) =>
+          (up.status === "uploading" || up.status === "pending") &&
+          (up.torrent_hash === t.hash ||
+            up.filename === t.name ||
+            (up.file_path &&
+              (up.file_path.includes(t.hash) || up.file_path.endsWith(t.name))))
+      );
+
+      const completed =
+        (t.hash && completedRcloneUploads[t.hash]) ||
+        (t.name && completedRcloneUploads[t.name]) ||
+        rcloneUploads?.find(
+          (up) =>
+            up.status === "completed" &&
+            (up.torrent_hash === t.hash || up.filename === t.name)
+        );
+
+      return { active, completed };
+    },
+    [rcloneUploads, completedRcloneUploads]
+  );
+
+  const getDriveOpenRoute = useCallback(
+    (completed: { drive_file_id?: string } | undefined, fallbackName: string) => {
+      if (completed?.drive_file_id) {
+        return `/drive?file=${encodeURIComponent(completed.drive_file_id)}`;
+      }
+      return `/drive?q=${encodeURIComponent(fallbackName)}`;
+    },
+    []
+  );
+
   const [driveAuthModalOpen, setDriveAuthModalOpen] = useState(false);
   const [uploadDrivePath, setUploadDrivePath] = useState<string | null>(null);
   const [uploadTorrentHash, setUploadTorrentHash] = useState<string | null>(null);
+
+  const [uploadRclonePath, setUploadRclonePath] = useState<string | null>(null);
+  const [uploadRcloneHash, setUploadRcloneHash] = useState<string | null>(null);
+
+  const getTorrentLocalPath = (t: TorrentItem) =>
+    t.content_path ||
+    (t.save_path.endsWith("/")
+      ? `${t.save_path}${t.name}`
+      : `${t.save_path}/${t.name}`);
 
   const handleUploadToDrive = (t: TorrentItem) => {
     if (!driveAuth?.authenticated) {
@@ -485,13 +593,18 @@ export function TorrentTable({
       setDriveAuthModalOpen(true);
       return;
     }
-    const fullPath = t.content_path || (
-      t.save_path.endsWith("/")
-        ? `${t.save_path}${t.name}`
-        : `${t.save_path}/${t.name}`
-    );
-    setUploadDrivePath(fullPath);
+    setUploadDrivePath(getTorrentLocalPath(t));
     setUploadTorrentHash(t.hash);
+  };
+
+  const handleUploadToRclone = (t: TorrentItem) => {
+    if (!isRcloneConfigured) {
+      toast("rclone.conf belum terpasang. Silakan konfigurasi di halaman Settings.", {
+        icon: "⚙️",
+      });
+    }
+    setUploadRclonePath(getTorrentLocalPath(t));
+    setUploadRcloneHash(t.hash);
   };
 
   const filtered = useMemo(() => {
@@ -602,6 +715,7 @@ export function TorrentTable({
       <div className="md:hidden space-y-3">
         {visibleTorrents.map((t) => {
           const driveInfo = getDriveInfo(t);
+          const rcloneInfo = getRcloneInfo(t);
           return (
             <MobileTorrentCard
               key={t.hash}
@@ -609,6 +723,11 @@ export function TorrentTable({
               ratio={getRatio(t)}
               activeDriveUpload={driveInfo.active}
               completedDriveUpload={driveInfo.completed}
+              activeRcloneUpload={rcloneInfo.active}
+              completedRcloneUpload={rcloneInfo.completed}
+              onOpenDriveFile={() =>
+                navigate(getDriveOpenRoute(driveInfo.completed, t.name))
+              }
               isSelected={selectedTorrents.has(t.hash)}
               isSelectMode={isSelectMode}
               onEnterSelectMode={onEnterSelectMode}
@@ -749,6 +868,7 @@ export function TorrentTable({
             <tbody>
               {visibleTorrents.map((t) => {
                 const driveInfo = getDriveInfo(t);
+                const rcloneInfo = getRcloneInfo(t);
                 const isDownloading = isTorrentDownloading(t);
                 return (
                   <tr
@@ -800,21 +920,36 @@ export function TorrentTable({
                             </Badge>
                           )}
                           {!driveInfo.active && driveInfo.completed && (
-                            <a
-                              href={
-                                driveInfo.completed.drive_file_id
-                                  ? `https://drive.google.com/open?id=${driveInfo.completed.drive_file_id}`
-                                  : `https://drive.google.com/drive/search?q=${encodeURIComponent(t.name)}`
-                              }
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              onClick={(e) => e.stopPropagation()}
-                              title="Uploaded to Google Drive - Click to open"
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                navigate(getDriveOpenRoute(driveInfo.completed, t.name));
+                              }}
+                              title="Uploaded to Google Drive - Open File in /drive"
                               className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-success/15 text-success border border-success/30 hover:bg-success/25 transition-colors flex-shrink-0"
                             >
                               <Check className="w-2.5 h-2.5 stroke-[3]" />
                               <span>In Drive</span>
-                            </a>
+                            </button>
+                          )}
+                          {rcloneInfo.active && (
+                            <Badge
+                              variant="info"
+                              className="gap-1 animate-pulse font-mono text-[10px] py-0 px-1.5 flex-shrink-0"
+                            >
+                              <Server className="w-3 h-3" />
+                              <span>Rclone {Math.round(rcloneInfo.active.progress_percent)}%</span>
+                            </Badge>
+                          )}
+                          {!rcloneInfo.active && rcloneInfo.completed && (
+                            <span
+                              title={`Uploaded via Rclone to ${rcloneInfo.completed.target_spec}`}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/15 text-sky-400 border border-sky-500/30 flex-shrink-0"
+                            >
+                              <Server className="w-2.5 h-2.5" />
+                              <span>{rcloneInfo.completed.remote}</span>
+                            </span>
                           )}
                         </div>
                         <p className="text-xs text-text-muted font-mono truncate mt-0.5">
@@ -941,19 +1076,16 @@ export function TorrentTable({
                             <UploadCloud className="w-4 h-4 animate-spin" />
                           </button>
                         ) : driveInfo.completed ? (
-                          <a
-                            href={
-                              driveInfo.completed.drive_file_id
-                                ? `https://drive.google.com/open?id=${driveInfo.completed.drive_file_id}`
-                                : `https://drive.google.com/drive/search?q=${encodeURIComponent(t.name)}`
+                          <button
+                            type="button"
+                            onClick={() =>
+                              navigate(getDriveOpenRoute(driveInfo.completed, t.name))
                             }
-                            target="_blank"
-                            rel="noopener noreferrer"
                             className="p-1.5 rounded-lg hover:bg-success/10 text-success transition-colors"
-                            title="Already uploaded to Google Drive - Click to open"
+                            title="Open File in /drive"
                           >
-                            <Check className="w-4 h-4 stroke-[2.5]" />
-                          </a>
+                            <ExternalLink className="w-4 h-4" />
+                          </button>
                         ) : (
                           <button
                             type="button"
@@ -962,6 +1094,36 @@ export function TorrentTable({
                             title="Upload to Google Drive"
                           >
                             <UploadCloud className="w-4 h-4" />
+                          </button>
+                        )}
+                        {rcloneInfo.active ? (
+                          <button
+                            type="button"
+                            disabled
+                            className="p-1.5 rounded-lg text-sky-400 transition-colors cursor-not-allowed opacity-80"
+                            title={`Uploading via Rclone (${Math.round(rcloneInfo.active.progress_percent)}%)`}
+                          >
+                            <Server className="w-4 h-4 animate-pulse" />
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleUploadToRclone(t)}
+                            className={cn(
+                              "p-1.5 rounded-lg transition-colors",
+                              rcloneInfo.completed
+                                ? "hover:bg-sky-500/15 text-sky-400"
+                                : "hover:bg-sky-500/10 text-text-muted hover:text-sky-400"
+                            )}
+                            title={
+                              rcloneInfo.completed
+                                ? `Re-upload via Rclone (${rcloneInfo.completed.target_spec})`
+                                : isRcloneConfigured
+                                  ? "Upload to Rclone Remote"
+                                  : "Upload to Rclone Remote (rclone.conf not configured)"
+                            }
+                          >
+                            <Server className="w-4 h-4" />
                           </button>
                         )}
                       </div>
@@ -1059,19 +1221,18 @@ export function TorrentTable({
                 if (driveInfo?.completed) {
                   return (
                     <>
-                      <a
-                        href={
-                          driveInfo.completed.drive_file_id
-                            ? `https://drive.google.com/open?id=${driveInfo.completed.drive_file_id}`
-                            : `https://drive.google.com/drive/search?q=${encodeURIComponent(target!.name)}`
-                        }
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={() => setContextMenu(null)}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setContextMenu(null);
+                          if (target) {
+                            navigate(getDriveOpenRoute(driveInfo.completed, target.name));
+                          }
+                        }}
                         className="flex items-center gap-2 w-full px-4 py-2 text-sm text-success hover:bg-success/10 transition-colors"
                       >
-                        <Check className="w-4 h-4 text-success stroke-[2.5]" /> Open in Drive
-                      </a>
+                        <ExternalLink className="w-4 h-4 text-success" /> Open File
+                      </button>
                       <button
                         type="button"
                         onClick={() => {
@@ -1095,6 +1256,35 @@ export function TorrentTable({
                     className="flex items-center gap-2 w-full px-4 py-2 text-sm text-text-secondary hover:bg-glass-hover hover:text-text-primary transition-colors"
                   >
                     <UploadCloud className="w-4 h-4 text-accent" /> Upload to Drive
+                  </button>
+                );
+              })()}
+              {(() => {
+                const target = torrents.find((t) => t.hash === contextMenu.hash);
+                const rcloneInfo = target ? getRcloneInfo(target) : null;
+                if (rcloneInfo?.active) {
+                  return (
+                    <button
+                      type="button"
+                      disabled
+                      className="flex items-center gap-2 w-full px-4 py-2 text-sm text-text-muted cursor-not-allowed opacity-80"
+                    >
+                      <Server className="w-4 h-4 text-sky-400 animate-pulse" />
+                      Rclone ({Math.round(rcloneInfo.active.progress_percent)}%)
+                    </button>
+                  );
+                }
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextMenu(null);
+                      if (target) handleUploadToRclone(target);
+                    }}
+                    className="flex items-center gap-2 w-full px-4 py-2 text-sm text-text-secondary hover:bg-glass-hover hover:text-text-primary transition-colors"
+                  >
+                    <Server className="w-4 h-4 text-sky-400" />
+                    {rcloneInfo?.completed ? "Re-upload to Rclone" : "Upload to Rclone"}
                   </button>
                 );
               })()}
@@ -1264,20 +1454,18 @@ export function TorrentTable({
               if (driveInfo.completed) {
                 return (
                   <>
-                    <a
-                      href={
-                        driveInfo.completed.drive_file_id
-                          ? `https://drive.google.com/open?id=${driveInfo.completed.drive_file_id}`
-                          : `https://drive.google.com/drive/search?q=${encodeURIComponent(mobileSheetTorrent.name)}`
-                      }
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={() => setMobileSheetTorrent(null)}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const t = mobileSheetTorrent;
+                        setMobileSheetTorrent(null);
+                        navigate(getDriveOpenRoute(driveInfo.completed, t.name));
+                      }}
                       className="flex items-center gap-3 w-full px-4 min-h-[48px] rounded-xl text-sm font-medium text-success hover:bg-success/10"
                     >
-                      <Check className="w-5 h-5 text-success stroke-[2.5]" />
-                      Open in Google Drive
-                    </a>
+                      <ExternalLink className="w-5 h-5 text-success" />
+                      Open File
+                    </button>
                     <button
                       type="button"
                       onClick={() => {
@@ -1305,6 +1493,38 @@ export function TorrentTable({
                 >
                   <UploadCloud className="w-5 h-5 text-accent" />
                   Upload to Google Drive
+                </button>
+              );
+            })()}
+
+            {(() => {
+              const rcloneInfo = getRcloneInfo(mobileSheetTorrent);
+              if (rcloneInfo.active) {
+                return (
+                  <button
+                    type="button"
+                    disabled
+                    className="flex items-center gap-3 w-full px-4 min-h-[48px] rounded-xl text-sm font-medium text-text-muted cursor-not-allowed opacity-80"
+                  >
+                    <Server className="w-5 h-5 text-sky-400 animate-pulse" />
+                    Uploading via Rclone ({Math.round(rcloneInfo.active.progress_percent)}%)
+                  </button>
+                );
+              }
+              return (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const t = mobileSheetTorrent;
+                    setMobileSheetTorrent(null);
+                    handleUploadToRclone(t);
+                  }}
+                  className="flex items-center gap-3 w-full px-4 min-h-[48px] rounded-xl text-sm font-medium text-text-primary hover:bg-glass-hover"
+                >
+                  <Server className="w-5 h-5 text-sky-400" />
+                  {rcloneInfo.completed
+                    ? `Re-upload to Rclone (${rcloneInfo.completed.remote})`
+                    : "Upload to Rclone Remote"}
                 </button>
               );
             })()}
@@ -1345,6 +1565,18 @@ export function TorrentTable({
           }}
           filePath={uploadDrivePath}
           torrentHash={uploadTorrentHash || undefined}
+        />
+      )}
+
+      {uploadRclonePath && (
+        <UploadToRcloneModal
+          open={!!uploadRclonePath}
+          onClose={() => {
+            setUploadRclonePath(null);
+            setUploadRcloneHash(null);
+          }}
+          filePath={uploadRclonePath}
+          torrentHash={uploadRcloneHash || undefined}
         />
       )}
     </>

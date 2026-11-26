@@ -63,6 +63,11 @@ interface AppState {
   driveDefaultLocalPath: string | null;
   setDriveDefaultLocalPath: (path: string | null) => void;
 
+  // Rclone defaults
+  rcloneDefaultRemote: string | null;
+  rcloneDefaultPath: string;
+  setRcloneDefaultTarget: (remote: string | null, path: string) => void;
+
   // Direct Google Drive OAuth & API Credentials (Direct client-side fetch)
   gdriveAccessToken: string | null;
   gdriveRefreshToken: string | null;
@@ -98,6 +103,25 @@ interface AppState {
     torrent_hash?: string;
     filename: string;
     drive_file_id?: string;
+  }) => void;
+
+  // Completed Rclone uploads tracking
+  completedRcloneUploads: Record<
+    string,
+    {
+      filename: string;
+      remote: string;
+      remote_path: string;
+      target_spec: string;
+      completed_at: number;
+    }
+  >;
+  markRcloneUploadCompleted: (upload: {
+    torrent_hash?: string;
+    filename: string;
+    remote: string;
+    remote_path: string;
+    target_spec: string;
   }) => void;
 }
 
@@ -199,6 +223,12 @@ export const useAppStore = create<AppState>()(
       setDriveDefaultLocalPath: (path) =>
         set({ driveDefaultLocalPath: path }),
 
+      // Rclone defaults
+      rcloneDefaultRemote: null,
+      rcloneDefaultPath: "",
+      setRcloneDefaultTarget: (remote, path) =>
+        set({ rcloneDefaultRemote: remote, rcloneDefaultPath: path }),
+
       // Direct Google Drive OAuth & API Credentials
       gdriveAccessToken: null,
       gdriveRefreshToken: null,
@@ -262,6 +292,29 @@ export const useAppStore = create<AppState>()(
           return { completedDriveUploads: next };
         });
       },
+
+      // Completed Rclone uploads tracking
+      completedRcloneUploads: {},
+      markRcloneUploadCompleted: (upload) => {
+        set((state) => {
+          const current = state.completedRcloneUploads || {};
+          const next = { ...current };
+          const entry = {
+            filename: upload.filename,
+            remote: upload.remote,
+            remote_path: upload.remote_path,
+            target_spec: upload.target_spec,
+            completed_at: Date.now(),
+          };
+          if (upload.torrent_hash) {
+            next[upload.torrent_hash] = entry;
+          }
+          if (upload.filename) {
+            next[upload.filename] = entry;
+          }
+          return { completedRcloneUploads: next };
+        });
+      },
     }),
     {
       name: "qbit-ui-storage",
@@ -306,6 +359,8 @@ export const useAppStore = create<AppState>()(
         driveDefaultFolderId: state.driveDefaultFolderId,
         driveDefaultFolderName: state.driveDefaultFolderName,
         driveDefaultLocalPath: state.driveDefaultLocalPath,
+        rcloneDefaultRemote: state.rcloneDefaultRemote,
+        rcloneDefaultPath: state.rcloneDefaultPath,
         gdriveAccessToken: state.gdriveAccessToken,
         gdriveRefreshToken: state.gdriveRefreshToken,
         gdriveTokenExpiry: state.gdriveTokenExpiry,
@@ -314,6 +369,7 @@ export const useAppStore = create<AppState>()(
         gdriveApiKey: state.gdriveApiKey,
         reseedRatios: state.reseedRatios,
         completedDriveUploads: state.completedDriveUploads,
+        completedRcloneUploads: state.completedRcloneUploads,
       }),
     }
   )

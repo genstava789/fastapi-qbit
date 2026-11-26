@@ -1,4 +1,5 @@
 import { useState, useMemo, useEffect, useRef } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   useTorrents,
   useLocalFiles,
@@ -8,7 +9,7 @@ import {
   useActiveInstance,
 } from "@/hooks/useTorrents";
 import { useQueryClient } from "@tanstack/react-query";
-import { formatBytes, cn } from "@/lib/utils";
+import { formatBytes, formatCompactDate, cn } from "@/lib/utils";
 import {
   FolderOpen,
   File,
@@ -32,18 +33,30 @@ import {
   AlertTriangle,
   Search,
   ArrowUpDown,
+  Server,
+  Download,
+  Settings,
 } from "lucide-react";
 import { ListSkeleton, Skeleton, Modal, Input } from "@/components/ui";
 import { useAppStore } from "@/stores/appStore";
 import { useDriveAuthStatus, useDriveDownloads } from "@/hooks/useDrive";
+import { useRcloneApi, useRcloneConfig, useRcloneFiles } from "@/hooks/useRclone";
 import {
   DriveAuthModal,
   UploadToDriveModal,
   BatchUploadToDriveModal,
+  UploadToRcloneModal,
+  BatchUploadToRcloneModal,
   ActiveDriveDownloads,
 } from "@/components/drive";
+import { ActiveRcloneUploads } from "@/components/torrents";
 import toast from "react-hot-toast";
-import type { TorrentItem, DriveDownloadProgress, LocalFileItem } from "@/types";
+import type {
+  TorrentItem,
+  DriveDownloadProgress,
+  LocalFileItem,
+  RcloneFileItem,
+} from "@/types";
 
 export interface LocalFileEntry {
   name: string;
@@ -425,6 +438,7 @@ function RenameFileModal({ open, onClose, target }: RenameFileModalProps) {
 }
 
 export function FileBrowserPage() {
+  const navigate = useNavigate();
   const { data: torrents, isLoading: torrentsLoading } = useTorrents();
   const { data: localFilesData, isLoading: localFilesLoading } = useLocalFiles();
   const { data: driveDownloads } = useDriveDownloads();
@@ -433,6 +447,17 @@ export function FileBrowserPage() {
   const instance = useActiveInstance();
   const qc = useQueryClient();
 
+  const rcloneApi = useRcloneApi();
+  const { data: rcloneConfig, isLoading: rcloneConfigLoading } = useRcloneConfig();
+  const rcloneRemotes = useMemo(
+    () =>
+      rcloneConfig?.remotes_detail?.length
+        ? rcloneConfig.remotes_detail
+        : (rcloneConfig?.remotes || []).map((name) => ({ name, type: null })),
+    [rcloneConfig]
+  );
+  const isRcloneConfigured = Boolean(rcloneConfig?.configured && rcloneRemotes.length > 0);
+
   const searchQuery = useAppStore((s) => s.searchQuery);
   const setSearchQuery = useAppStore((s) => s.setSearchQuery);
   const openAddTorrentWithPrefill = useAppStore(
@@ -440,7 +465,13 @@ export function FileBrowserPage() {
   );
   const setDeleteConfirmHash = useAppStore((s) => s.setDeleteConfirmHash);
 
-  // Directory Navigation State (default to /downloads if present, like /drive)
+  // Top-level Instance State: "root" (VPS + Rclone instances as separate folders), "vps", or "rclone"
+  const [browseMode, setBrowseMode] = useState<"root" | "vps" | "rclone">("root");
+  const [activeRemote, setActiveRemote] = useState<string>("");
+  const [rclonePath, setRclonePath] = useState<string>("");
+  const [rcloneActionItem, setRcloneActionItem] = useState<RcloneFileItem | null>(null);
+
+  // Directory Navigation State for VPS local storage
   const [currentPath, setCurrentPath] = useState<string>("/downloads");
   const breadcrumbScrollRef = useRef<HTMLDivElement>(null);
 
@@ -455,9 +486,67 @@ export function FileBrowserPage() {
       setSortDir((d) => (d === "asc" ? "desc" : "asc"));
     } else {
       setSortBy(option);
-      setSortDir("asc");
+      setSortDir(option === "date" ? "desc" : "asc");
     }
     setShowSortMenu(false);
+  };
+
+  const {
+    data: rcloneFilesData,
+    isLoading: rcloneFilesLoading,
+    isFetching: rcloneFilesFetching,
+    isError: rcloneFilesError,
+    error: rcloneFilesErrorObj,
+    refetch: refetchRcloneFiles,
+  } = useRcloneFiles(
+    activeRemote,
+    rclonePath,
+    false,
+    browseMode === "rclone" && !!activeRemote
+  );
+
+  const sortedRcloneItems = useMemo(() => {
+    const raw = rcloneFilesData?.items || [];
+    const q = searchQuery.toLowerCase().trim();
+    const filtered = q
+      ? raw.filter(
+          (it) =>
+            it.name.toLowerCase().includes(q) ||
+            it.path.toLowerCase().includes(q)
+        )
+      : raw;
+
+    const mult = sortDir === "asc" ? 1 : -1;
+    const compare = (a: RcloneFileItem, b: RcloneFileItem) => {
+      let diff = 0;
+      if (sortBy === "name") {
+        diff = a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+      } else if (sortBy === "size") {
+        diff = (a.size || 0) - (b.size || 0);
+      } else {
+        const da = a.modified ? new Date(a.modified).getTime() : 0;
+        const db = b.modified ? new Date(b.modified).getTime() : 0;
+        diff = (Number.isFinite(da) ? da : 0) - (Number.isFinite(db) ? db : 0);
+      }
+      if (diff !== 0) return mult * diff;
+      return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+    };
+
+    const dirs = filtered.filter((it) => it.is_directory).sort(compare);
+    const files = filtered.filter((it) => !it.is_directory).sort(compare);
+    return { dirs, files, all: [...dirs, ...files] };
+  }, [rcloneFilesData, searchQuery, sortBy, sortDir]);
+
+  const handleDownloadRcloneFile = (file: RcloneFileItem) => {
+    if (!rcloneApi || !activeRemote) return;
+    const url = rcloneApi.getDownloadUrl(activeRemote, file.path);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = file.name;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    toast.success(`Downloading ${file.name} from ${activeRemote}...`);
   };
 
   // Multi-select State
@@ -482,6 +571,9 @@ export function FileBrowserPage() {
   const [uploadTorrentHash, setUploadTorrentHash] = useState<string | null>(null);
   const [batchUploadModalOpen, setBatchUploadModalOpen] = useState(false);
   const [batchUploadItems, setBatchUploadItems] = useState<Array<{ filePath: string; name: string; size?: number; torrentHash?: string }>>([]);
+  const [uploadRclonePath, setUploadRclonePath] = useState<string | null>(null);
+  const [uploadRcloneHash, setUploadRcloneHash] = useState<string | null>(null);
+  const [batchRcloneModalOpen, setBatchRcloneModalOpen] = useState(false);
 
   const handleUploadToDrive = (target: ActionTarget) => {
     setActionTarget(null);
@@ -492,6 +584,15 @@ export function FileBrowserPage() {
       setUploadDrivePath(target.savePath);
       setUploadTorrentHash(target.torrentHash || null);
     }
+  };
+
+  const handleUploadToRclone = (target: ActionTarget) => {
+    setActionTarget(null);
+    if (!isRcloneConfigured) {
+      toast("rclone.conf belum terpasang di Settings", { icon: "⚙️" });
+    }
+    setUploadRclonePath(target.savePath);
+    setUploadRcloneHash(target.torrentHash || null);
   };
 
   const rawTree = useMemo(() => {
@@ -627,18 +728,26 @@ export function FileBrowserPage() {
   };
 
   const handleGoUp = () => {
-    if (effectivePath === "/") return;
+    if (browseMode === "rclone") {
+      if (!rclonePath) {
+        setBrowseMode("root");
+        return;
+      }
+      const parent = rclonePath.includes("/")
+        ? rclonePath.slice(0, rclonePath.lastIndexOf("/"))
+        : "";
+      setRclonePath(parent);
+      return;
+    }
+    if (effectivePath === "/") {
+      setBrowseMode("root");
+      return;
+    }
     const parentPath = effectivePath.substring(0, effectivePath.lastIndexOf("/")) || "/";
     setCurrentPath(parentPath);
   };
 
-  const handleBatchUploadToDrive = () => {
-    if (!driveAuth?.authenticated) {
-      toast("Please connect Google Drive first", { icon: "🔐" });
-      setDriveAuthModalOpen(true);
-      return;
-    }
-
+  const prepareSelectedUploadItems = () => {
     const itemsToUpload = allFilteredFiles
       .filter((f) => selectedPaths.has(f.path))
       .map((f) => ({
@@ -656,10 +765,30 @@ export function FileBrowserPage() {
         size: f.size,
       }));
 
-    const allItemsToUpload = [...itemsToUpload, ...selectedFolders];
+    return [...itemsToUpload, ...selectedFolders];
+  };
+
+  const handleBatchUploadToDrive = () => {
+    if (!driveAuth?.authenticated) {
+      toast("Please connect Google Drive first", { icon: "🔐" });
+      setDriveAuthModalOpen(true);
+      return;
+    }
+
+    const allItemsToUpload = prepareSelectedUploadItems();
     if (allItemsToUpload.length === 0) return;
     setBatchUploadItems(allItemsToUpload);
     setBatchUploadModalOpen(true);
+  };
+
+  const handleBatchUploadToRclone = () => {
+    if (!isRcloneConfigured) {
+      toast("rclone.conf belum terpasang di Settings", { icon: "⚙️" });
+    }
+    const allItemsToUpload = prepareSelectedUploadItems();
+    if (allItemsToUpload.length === 0) return;
+    setBatchUploadItems(allItemsToUpload);
+    setBatchRcloneModalOpen(true);
   };
 
   const executeBatchDelete = async () => {
@@ -751,13 +880,429 @@ export function FileBrowserPage() {
       <div>
         <h1 className="text-2xl font-bold text-text-primary">File Browser</h1>
         <p className="text-sm text-text-secondary mt-1">
-          Manage downloads, differentiate active seeding torrents from local storage, and trigger re-seed directly from server paths.
+          Browse local VPS server storage and configured Rclone remotes as separate storage folders, with direct downloads and cloud uploads.
         </p>
       </div>
 
-      {/* Active Background Downloads to VPS Card */}
+      {/* Active Background Downloads & Rclone Uploads */}
       <ActiveDriveDownloads />
+      <ActiveRcloneUploads />
 
+      {/* Storage Instance Quick Switcher (Root | VPS | Rclone Remotes) */}
+      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+        <button
+          type="button"
+          onClick={() => {
+            setBrowseMode("root");
+            exitSelectMode();
+          }}
+          className={cn(
+            "inline-flex items-center gap-1.5 h-8 px-3 rounded-xl text-xs font-medium border transition-colors flex-shrink-0",
+            browseMode === "root"
+              ? "bg-accent/15 text-accent border-accent/30"
+              : "bg-surface-elevated text-text-secondary border-glass-border hover:text-text-primary hover:bg-glass-hover"
+          )}
+        >
+          <FolderOpen className="w-3.5 h-3.5" />
+          <span>All Storage</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setBrowseMode("vps");
+            setCurrentPath("/downloads");
+            exitSelectMode();
+          }}
+          className={cn(
+            "inline-flex items-center gap-1.5 h-8 px-3 rounded-xl text-xs font-medium border transition-colors flex-shrink-0",
+            browseMode === "vps"
+              ? "bg-accent/15 text-accent border-accent/30"
+              : "bg-surface-elevated text-text-secondary border-glass-border hover:text-text-primary hover:bg-glass-hover"
+          )}
+        >
+          <HardDrive className="w-3.5 h-3.5" />
+          <span>VPS Local</span>
+        </button>
+
+        {rcloneRemotes.map((rem) => {
+          const active = browseMode === "rclone" && activeRemote === rem.name;
+          return (
+            <button
+              key={rem.name}
+              type="button"
+              onClick={() => {
+                setBrowseMode("rclone");
+                setActiveRemote(rem.name);
+                setRclonePath("");
+                exitSelectMode();
+              }}
+              className={cn(
+                "inline-flex items-center gap-1.5 h-8 px-3 rounded-xl text-xs font-medium border transition-colors flex-shrink-0",
+                active
+                  ? "bg-sky-500/15 text-sky-400 border-sky-500/30"
+                  : "bg-surface-elevated text-text-secondary border-glass-border hover:text-sky-400 hover:bg-glass-hover"
+              )}
+            >
+              <Server className="w-3.5 h-3.5" />
+              <span>{rem.name}</span>
+              {rem.type && (
+                <span className="text-[10px] opacity-70 font-mono">({rem.type})</span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* ── MODE 1: ROOT STORAGE INSTANCES (Separate folders for VPS & Rclone Remotes) ── */}
+      {browseMode === "root" && (
+        <div className="space-y-3">
+          <div className="glass rounded-2xl border border-glass-border overflow-hidden divide-y divide-glass-border/40">
+            {/* VPS Local Server Folder */}
+            <div
+              onClick={() => {
+                setBrowseMode("vps");
+                setCurrentPath("/downloads");
+              }}
+              className="flex items-center justify-between gap-3 px-4 py-3.5 min-h-[60px] hover:bg-glass-hover/60 transition-colors cursor-pointer group"
+            >
+              <div className="flex items-center gap-3 min-w-0 flex-1">
+                <div className="w-10 h-10 rounded-xl bg-accent/15 border border-accent/25 flex items-center justify-center text-accent flex-shrink-0">
+                  <HardDrive className="w-5 h-5" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <p className="text-sm font-semibold text-text-primary group-hover:text-accent transition-colors">
+                      VPS Local Server
+                    </p>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-accent/15 text-accent border border-accent/25">
+                      Local VPS
+                    </span>
+                  </div>
+                  <p className="text-xs text-text-muted font-mono mt-0.5 truncate">
+                    {isLoading
+                      ? "Scanning local storage..."
+                      : `/downloads · ${formatBytes(filteredTree?.size || 0)} · ${allFilteredFiles.length} file${allFilteredFiles.length !== 1 ? "s" : ""}`}
+                  </p>
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-text-muted group-hover:text-text-primary transition-colors flex-shrink-0" />
+            </div>
+
+            {/* Rclone Remote Folders */}
+            {rcloneConfigLoading ? (
+              <div className="px-4 py-4 flex items-center gap-3 text-xs text-text-muted">
+                <Loader2 className="w-4 h-4 animate-spin text-sky-400" />
+                <span>Memeriksa rclone remotes...</span>
+              </div>
+            ) : isRcloneConfigured ? (
+              rcloneRemotes.map((rem) => (
+                <div
+                  key={rem.name}
+                  onClick={() => {
+                    setBrowseMode("rclone");
+                    setActiveRemote(rem.name);
+                    setRclonePath("");
+                  }}
+                  className="flex items-center justify-between gap-3 px-4 py-3.5 min-h-[60px] hover:bg-glass-hover/60 transition-colors cursor-pointer group"
+                >
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <div className="w-10 h-10 rounded-xl bg-sky-500/15 border border-sky-500/25 flex items-center justify-center text-sky-400 flex-shrink-0">
+                      <Server className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <p className="text-sm font-semibold text-text-primary group-hover:text-sky-400 transition-colors">
+                          {rem.name}
+                        </p>
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/15 text-sky-400 border border-sky-500/25">
+                          Rclone{rem.type ? ` · ${rem.type}` : ""}
+                        </span>
+                      </div>
+                      <p className="text-xs text-text-muted font-mono mt-0.5 truncate">
+                        {rem.name}: · Browse &amp; direct download remote files
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-text-muted group-hover:text-text-primary transition-colors flex-shrink-0" />
+                </div>
+              ))
+            ) : (
+              <div className="flex items-center justify-between gap-3 px-4 py-3.5 bg-surface-elevated/40">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-surface-elevated border border-glass-border flex items-center justify-center text-text-muted flex-shrink-0">
+                    <Server className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-text-secondary">
+                      Rclone Remotes Belum Tersedia
+                    </p>
+                    <p className="text-xs text-text-muted mt-0.5">
+                      Pasang <span className="font-mono">rclone.conf</span> di Settings untuk browsing dan download langsung dari remote.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigate("/settings")}
+                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium flex-shrink-0 transition-colors"
+                >
+                  <Settings className="w-3.5 h-3.5" />
+                  <span>Settings</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ── MODE 2: RCLONE REMOTE BROWSER (with Direct Download) ── */}
+      {browseMode === "rclone" && (
+        <div className="space-y-3">
+          {/* Toolbar: Item count, Refresh & Sort */}
+          <div className="flex items-center justify-between gap-2 text-xs text-text-muted">
+            <div className="flex items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-500/10 text-sky-400 border border-sky-500/25 font-medium">
+                <Server className="w-3.5 h-3.5" />
+                <span>{activeRemote}:</span>
+                {rcloneFilesData?.remote_type && (
+                  <span className="opacity-75">({rcloneFilesData.remote_type})</span>
+                )}
+              </span>
+              <span>
+                {sortedRcloneItems.all.length} item{sortedRcloneItems.all.length !== 1 ? "s" : ""}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => refetchRcloneFiles()}
+                disabled={rcloneFilesFetching}
+                className="min-w-[32px] h-8 px-2 flex items-center justify-center rounded-lg bg-surface-elevated border border-glass-border text-text-secondary hover:text-text-primary hover:bg-glass-hover disabled:opacity-50"
+                title="Refresh remote folder"
+              >
+                <RefreshCw className={cn("w-3.5 h-3.5", rcloneFilesFetching && "animate-spin")} />
+              </button>
+
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setShowSortMenu(!showSortMenu)}
+                  className="flex items-center gap-1 h-8 px-2.5 rounded-lg bg-surface-elevated border border-glass-border hover:bg-glass-hover transition-colors text-text-secondary hover:text-text-primary text-[11px] sm:text-xs font-medium"
+                >
+                  <ArrowUpDown className="w-3 h-3 text-text-muted" />
+                  <span>{sortLabels[sortBy]}</span>
+                  <span className="text-[10px] text-accent font-bold">
+                    {sortDir === "asc" ? "↑" : "↓"}
+                  </span>
+                </button>
+                {showSortMenu && (
+                  <>
+                    <div className="fixed inset-0 z-40" onClick={() => setShowSortMenu(false)} />
+                    <div className="absolute right-0 top-9 z-50 min-w-[150px] bg-surface-overlay border border-glass-border rounded-xl shadow-2xl py-1 text-xs animate-fadeIn">
+                      {(
+                        [
+                          ["name", "Name"],
+                          ["size", "Size"],
+                          ["date", "Date"],
+                        ] as [SortOption, string][]
+                      ).map(([opt, label]) => (
+                        <button
+                          key={opt}
+                          type="button"
+                          onClick={() => setSorting(opt)}
+                          className={cn(
+                            "w-full px-3 py-2 text-left hover:bg-glass-hover transition-colors flex items-center justify-between",
+                            sortBy === opt ? "text-accent font-semibold bg-accent/5" : "text-text-secondary"
+                          )}
+                        >
+                          <span>{label}</span>
+                          {sortBy === opt && (
+                            <span className="text-[10px] text-accent font-bold">
+                              {opt === "date"
+                                ? sortDir === "desc"
+                                  ? "Newest"
+                                  : "Oldest"
+                                : sortDir === "asc"
+                                  ? "A-Z / Min"
+                                  : "Z-A / Max"}
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Breadcrumb + Up button */}
+          <div className="flex items-center gap-1.5 min-w-0 py-1">
+            <button
+              type="button"
+              onClick={handleGoUp}
+              className="flex items-center gap-1 min-h-[30px] px-2 rounded-lg bg-surface-elevated border border-glass-border text-text-secondary hover:text-text-primary hover:bg-glass-hover transition-colors flex-shrink-0 text-xs font-medium"
+              title="Go up"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span className="hidden xs:inline">Up</span>
+            </button>
+
+            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5 text-xs flex-1 min-w-0">
+              <button
+                type="button"
+                onClick={() => setBrowseMode("root")}
+                className="flex items-center gap-1 min-h-[30px] px-2.5 rounded-lg font-medium text-text-secondary hover:text-text-primary hover:bg-glass-hover flex-shrink-0"
+              >
+                <FolderOpen className="w-3.5 h-3.5" />
+                <span>Storage</span>
+              </button>
+              <ChevronRight className="w-3.5 h-3.5 text-text-muted flex-shrink-0 opacity-60" />
+              <button
+                type="button"
+                onClick={() => setRclonePath("")}
+                className={cn(
+                  "flex items-center gap-1 min-h-[30px] px-2.5 rounded-lg font-medium flex-shrink-0",
+                  !rclonePath
+                    ? "bg-sky-500/15 text-sky-400 border border-sky-500/25"
+                    : "text-text-secondary hover:text-text-primary hover:bg-glass-hover"
+                )}
+              >
+                <Server className="w-3.5 h-3.5" />
+                <span>{activeRemote}:</span>
+              </button>
+              {(rclonePath ? rclonePath.split("/").filter(Boolean) : []).map((seg, idx, arr) => {
+                const targetPath = arr.slice(0, idx + 1).join("/");
+                const isLast = idx === arr.length - 1;
+                return (
+                  <div key={targetPath} className="flex items-center gap-1 flex-shrink-0">
+                    <ChevronRight className="w-3.5 h-3.5 text-text-muted flex-shrink-0 opacity-60" />
+                    <button
+                      type="button"
+                      onClick={() => setRclonePath(targetPath)}
+                      className={cn(
+                        "min-h-[30px] px-2.5 rounded-lg font-medium transition-colors whitespace-nowrap max-w-[200px] truncate",
+                        isLast
+                          ? "bg-sky-500/15 text-sky-400 border border-sky-500/25"
+                          : "text-text-secondary hover:text-text-primary hover:bg-glass-hover"
+                      )}
+                      title={seg}
+                    >
+                      {seg}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Remote Contents */}
+          {rcloneFilesLoading || rcloneFilesFetching ? (
+            <ListSkeleton rows={6} />
+          ) : rcloneFilesError ? (
+            <div className="glass rounded-2xl border border-danger/30 bg-danger/5 p-6 text-center space-y-3">
+              <AlertTriangle className="w-7 h-7 text-danger mx-auto" />
+              <p className="text-sm font-semibold text-text-primary">
+                Gagal memuat isi remote {activeRemote}:
+              </p>
+              <p className="text-xs text-text-secondary max-w-md mx-auto">
+                {(rcloneFilesErrorObj as any)?.response?.data?.detail ||
+                  (rcloneFilesErrorObj as any)?.message ||
+                  "Unknown rclone error"}
+              </p>
+              <button
+                type="button"
+                onClick={() => refetchRcloneFiles()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-accent text-white text-xs font-medium hover:bg-accent-hover"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Coba Lagi</span>
+              </button>
+            </div>
+          ) : sortedRcloneItems.all.length === 0 ? (
+            <div className="glass rounded-2xl border border-glass-border py-14 text-center space-y-3">
+              <FolderOpen className="w-10 h-10 mx-auto text-text-muted opacity-30" />
+              <p className="text-text-secondary text-sm">
+                {searchQuery ? `No files match "${searchQuery}"` : "This remote folder is empty"}
+              </p>
+            </div>
+          ) : (
+            <div className="glass rounded-2xl border border-glass-border overflow-hidden divide-y divide-glass-border/40">
+              {/* Remote Folders */}
+              {sortedRcloneItems.dirs.map((dir) => (
+                <div
+                  key={dir.path}
+                  onClick={() => setRclonePath(dir.path)}
+                  className="flex items-center justify-between gap-3 px-3 sm:px-4 py-2.5 min-h-[48px] hover:bg-glass-hover/60 transition-colors cursor-pointer group"
+                >
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <FolderOpen className="w-5 h-5 text-amber-400 flex-shrink-0" />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs sm:text-sm font-medium text-text-primary break-words [overflow-wrap:anywhere] line-clamp-2 group-hover:text-sky-400 transition-colors">
+                        {dir.name}
+                      </p>
+                      <p className="text-[11px] text-text-muted mt-0.5">
+                        Folder{dir.modified ? ` · ${formatCompactDate(dir.modified)}` : ""}
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-text-muted group-hover:text-text-primary flex-shrink-0" />
+                </div>
+              ))}
+
+              {/* Remote Files with Direct Download */}
+              {sortedRcloneItems.files.map((file) => (
+                <div
+                  key={file.path}
+                  className="flex items-center justify-between gap-2.5 sm:gap-3 px-3 sm:px-4 py-2.5 min-h-[48px] hover:bg-glass-hover/40 transition-colors group"
+                >
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <File className="w-5 h-5 text-sky-400 flex-shrink-0" />
+                    <div className="min-w-0 flex-1">
+                      <p
+                        className="text-xs sm:text-sm font-medium text-text-primary break-words [overflow-wrap:anywhere] line-clamp-2"
+                        title={file.name}
+                      >
+                        {file.name}
+                      </p>
+                      <p className="text-[11px] text-text-muted font-mono mt-0.5 truncate">
+                        {formatBytes(file.size)}
+                        {file.modified ? ` · ${formatCompactDate(file.modified)}` : ""}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1 flex-shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadRcloneFile(file)}
+                      className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-400 border border-sky-500/25 text-xs font-medium transition-colors"
+                      title={`Download ${file.name}`}
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Download</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRcloneActionItem(file)}
+                      className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg text-text-muted hover:text-text-primary hover:bg-glass-hover transition-colors"
+                      aria-label={`Actions for ${file.name}`}
+                    >
+                      <MoreVertical className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ── MODE 3: VPS LOCAL SERVER BROWSER ── */}
+      {browseMode === "vps" && (
+        <>
       {/* Stats Summary */}
       {isLoading ? (
         <Skeleton className="h-4 w-44" />
@@ -803,6 +1348,16 @@ export function FileBrowserPage() {
                   <UploadCloud className="w-3.5 h-3.5 flex-shrink-0" />
                   <span className="hidden sm:inline">Upload to Drive</span>
                   <span className="sm:hidden">Drive</span>
+                  <span>({selectedPaths.size})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleBatchUploadToRclone}
+                  className="inline-flex items-center gap-1.5 h-8 px-2.5 sm:px-3 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-medium shadow-sm transition-colors flex-shrink-0"
+                  title="Upload selected items via Rclone"
+                >
+                  <Server className="w-3.5 h-3.5 flex-shrink-0" />
+                  <span className="hidden sm:inline">Rclone</span>
                   <span>({selectedPaths.size})</span>
                 </button>
                 <button
@@ -940,23 +1495,30 @@ export function FileBrowserPage() {
       {/* ── BREADCRUMB DIRECTORY NAVIGATION (Like /drive) ── */}
       {!isSearching && (
         <div className="flex items-center gap-1.5 min-w-0 py-1">
-          {effectivePath !== "/" && (
-            <button
-              type="button"
-              onClick={handleGoUp}
-              className="flex items-center gap-1 min-h-[30px] px-2 rounded-lg bg-surface-elevated border border-glass-border text-text-secondary hover:text-text-primary hover:bg-glass-hover transition-colors flex-shrink-0 text-xs font-medium"
-              title="Go up one folder"
-              aria-label="Go up one folder"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span className="hidden xs:inline">Up</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={handleGoUp}
+            className="flex items-center gap-1 min-h-[30px] px-2 rounded-lg bg-surface-elevated border border-glass-border text-text-secondary hover:text-text-primary hover:bg-glass-hover transition-colors flex-shrink-0 text-xs font-medium"
+            title={effectivePath === "/" ? "Back to Storage Instances" : "Go up one folder"}
+            aria-label="Go up one folder"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span className="hidden xs:inline">Up</span>
+          </button>
 
           <div
             ref={breadcrumbScrollRef}
             className="flex items-center gap-1 overflow-x-auto no-scrollbar scroll-smooth py-0.5 text-xs flex-1 min-w-0"
           >
+            <button
+              type="button"
+              onClick={() => setBrowseMode("root")}
+              className="flex items-center gap-1 min-h-[30px] px-2.5 rounded-lg font-medium text-text-secondary hover:text-text-primary hover:bg-glass-hover flex-shrink-0"
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+              <span>Storage</span>
+            </button>
+            <ChevronRight className="w-3.5 h-3.5 text-text-muted flex-shrink-0 opacity-60" />
             {breadcrumbs.map((crumb, idx) => {
               const isLast = idx === breadcrumbs.length - 1;
               return (
@@ -1487,6 +2049,16 @@ export function FileBrowserPage() {
               Upload to Google Drive
             </button>
 
+            {/* Upload to Rclone Remote */}
+            <button
+              type="button"
+              onClick={() => handleUploadToRclone(actionTarget)}
+              className="flex items-center gap-3 w-full px-4 min-h-[48px] rounded-xl text-sm font-medium text-text-primary hover:bg-glass-hover transition-colors"
+            >
+              <Server className="w-5 h-5 text-sky-400" />
+              Upload to Rclone Remote
+            </button>
+
             {/* Copy Server Path */}
             <button
               type="button"
@@ -1699,6 +2271,95 @@ export function FileBrowserPage() {
             exitSelectMode();
           }}
         />
+      )}
+
+      {/* Single Upload to Rclone Modal */}
+      {uploadRclonePath && (
+        <UploadToRcloneModal
+          open={!!uploadRclonePath}
+          onClose={() => {
+            setUploadRclonePath(null);
+            setUploadRcloneHash(null);
+          }}
+          filePath={uploadRclonePath}
+          torrentHash={uploadRcloneHash || undefined}
+        />
+      )}
+
+      {/* Batch Upload to Rclone Modal */}
+      {batchRcloneModalOpen && (
+        <BatchUploadToRcloneModal
+          open={batchRcloneModalOpen}
+          onClose={() => {
+            setBatchRcloneModalOpen(false);
+            setBatchUploadItems([]);
+          }}
+          items={batchUploadItems}
+          onSuccess={() => {
+            exitSelectMode();
+          }}
+        />
+      )}
+        </>
+      )}
+
+      {/* Rclone Remote File Action Sheet */}
+      {rcloneActionItem && (
+        <div className="fixed inset-0 z-50 flex items-end md:items-center justify-center p-0 md:p-4">
+          <div
+            className="fixed inset-0 bg-black/60 backdrop-blur-sm"
+            onClick={() => setRcloneActionItem(null)}
+          />
+          <div
+            className="relative w-full md:max-w-md bg-surface-overlay border border-glass-border rounded-t-3xl md:rounded-2xl p-4 space-y-2 z-10 shadow-2xl"
+            style={{
+              paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 16px)",
+            }}
+          >
+            <div className="flex items-center justify-between gap-3 pb-3 border-b border-glass-border">
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-text-primary truncate">
+                  {rcloneActionItem.name}
+                </p>
+                <p className="text-xs text-text-muted font-mono truncate">
+                  {activeRemote}:{rcloneActionItem.path}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRcloneActionItem(null)}
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-text-secondary hover:bg-glass-hover"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                const target = rcloneActionItem;
+                setRcloneActionItem(null);
+                handleDownloadRcloneFile(target);
+              }}
+              className="flex items-center gap-3 w-full px-4 min-h-[48px] rounded-xl text-sm font-medium text-sky-400 bg-sky-500/10 hover:bg-sky-500/20 transition-colors"
+            >
+              <Download className="w-5 h-5" />
+              Download File
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                copyPath(`${activeRemote}:${rcloneActionItem.path}`);
+                setRcloneActionItem(null);
+              }}
+              className="flex items-center gap-3 w-full px-4 min-h-[48px] rounded-xl text-sm font-medium text-text-primary hover:bg-glass-hover transition-colors"
+            >
+              <Copy className="w-5 h-5 text-text-secondary" />
+              Copy Remote Path
+            </button>
+          </div>
+        </div>
       )}
     </div>
   );

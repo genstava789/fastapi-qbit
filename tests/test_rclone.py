@@ -206,3 +206,120 @@ async def test_rclone_api_endpoints(monkeypatch, tmp_path):
         assert res.status_code == 200
         data = res.json()
         assert data["configured"] is False
+
+
+@pytest.mark.anyio
+async def test_rclone_upload_browse_and_download_validation(monkeypatch, tmp_path):
+    import json
+    from httpx import ASGITransport, AsyncClient
+    from app.main import app
+    from app.services.rclone_service import rclone_service
+
+    test_conf_path = str(tmp_path / "api_rclone.conf")
+    monkeypatch.setattr(rclone_service, "get_config_path", lambda: test_conf_path)
+    monkeypatch.setattr(os.path, "expanduser", lambda p: str(tmp_path / "nonexistent"))
+    monkeypatch.setattr(rclone_service, "_ensure_rclone_binary", lambda: "/usr/bin/rclone")
+    rclone_service._uploads.clear()
+
+    sample_file = tmp_path / "movie.mkv"
+    sample_file.write_bytes(b"hello-rclone-world")
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        # 1. Fails safely when rclone.conf is not configured
+        res = await client.post(
+            "/api/v1/rclone/upload",
+            json={"remote": "gdrive", "remote_path": "", "file_path": str(sample_file)},
+        )
+        assert res.status_code == 412
+
+        # 2. Configure rclone.conf
+        rclone_service.save_from_file_content(SAMPLE_RCLONE_CONF)
+
+        # 3. Rejects unknown remote & traversal path
+        res = await client.post(
+            "/api/v1/rclone/upload",
+            json={"remote": "unknown_remote", "remote_path": "", "file_path": str(sample_file)},
+        )
+        assert res.status_code == 400
+
+        res = await client.post(
+            "/api/v1/rclone/upload",
+            json={"remote": "gdrive", "remote_path": "../escape", "file_path": str(sample_file)},
+        )
+        assert res.status_code == 400
+
+        # 4. Starts upload cleanly with mocked worker
+        monkeypatch.setattr(rclone_service, "_resolve_local_path", lambda fp="", torrent_hash=None: str(sample_file))
+        monkeypatch.setattr(rclone_service, "_upload_worker", lambda upload_id, conf_path: None)
+        res = await client.post(
+            "/api/v1/rclone/upload",
+            json={"remote": "gdrive", "remote_path": "Movies/2026", "file_path": str(sample_file)},
+        )
+        assert res.status_code == 200
+        upload_id = res.json()["upload_id"]
+
+        res = await client.get(f"/api/v1/rclone/upload/{upload_id}/progress")
+        assert res.status_code == 200
+        assert res.json()["remote"] == "gdrive"
+        assert res.json()["target_spec"] == "gdrive:Movies/2026"
+
+        # 5. Browse remote files via lsjson mock
+        lsjson_payload = [
+            {"Name": "Subfolder", "Size": -1, "IsDir": True, "ModTime": "2026-11-26T10:00:00Z"},
+            {"Name": "movie.mkv", "Size": 18, "IsDir": False, "ModTime": "2026-11-26T12:00:00Z", "MimeType": "video/x-matroska"},
+        ]
+
+        class FakeCompleted:
+            returncode = 0
+            stdout = json.dumps(lsjson_payload)
+            stderr = ""
+
+        monkeypatch.setattr("app.services.rclone_service.subprocess.run", lambda *args, **kwargs: FakeCompleted())
+        res = await client.get("/api/v1/rclone/files", params={"remote": "gdrive", "path": "Movies"})
+        assert res.status_code == 200
+        listing = res.json()
+        assert listing["remote"] == "gdrive"
+        assert listing["remote_type"] == "drive"
+        assert listing["items"][0]["is_directory"] is True
+        assert listing["items"][1]["name"] == "movie.mkv"
+
+        # 6. Download rclone file stream with mocked stat and Popen
+        stat_payload = {
+            "Name": "movie.mkv",
+            "Size": 18,
+            "IsDir": False,
+            "ModTime": "2026-11-26T12:00:00Z",
+            "MimeType": "video/x-matroska",
+        }
+
+        class FakeStatCompleted:
+            returncode = 0
+            stdout = json.dumps(stat_payload)
+            stderr = ""
+
+        import io
+
+        class FakeProc:
+            stdout = io.BytesIO(b"hello-rclone-world")
+            stderr = io.BytesIO(b"")
+
+            def poll(self):
+                return 0
+
+            def terminate(self):
+                pass
+
+            def wait(self, timeout=None):
+                return 0
+
+            def kill(self):
+                pass
+
+        monkeypatch.setattr("app.services.rclone_service.subprocess.run", lambda *args, **kwargs: FakeStatCompleted())
+        monkeypatch.setattr("app.services.rclone_service.subprocess.Popen", lambda *args, **kwargs: FakeProc())
+
+        res = await client.get("/api/v1/rclone/download", params={"remote": "gdrive", "path": "Movies/movie.mkv"})
+        assert res.status_code == 200
+        assert res.content == b"hello-rclone-world"
+        assert "attachment;" in res.headers["content-disposition"]

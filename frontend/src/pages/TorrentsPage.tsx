@@ -5,11 +5,21 @@ import {
   useBulkResumeTorrents,
 } from "@/hooks/useTorrents";
 import { useDriveAuthStatus } from "@/hooks/useDrive";
+import { useRcloneConfig } from "@/hooks/useRclone";
 import { useAppStore } from "@/stores/appStore";
-import { TorrentTable, TorrentToolbar, ActiveDriveUploads } from "@/components/torrents";
+import {
+  TorrentTable,
+  TorrentToolbar,
+  ActiveDriveUploads,
+  ActiveRcloneUploads,
+} from "@/components/torrents";
 import type { TorrentSortKey } from "@/components/torrents/TorrentTable";
 import type { SortDirection } from "@/types";
-import { DriveAuthModal, BatchUploadToDriveModal } from "@/components/drive";
+import {
+  DriveAuthModal,
+  BatchUploadToDriveModal,
+  BatchUploadToRcloneModal,
+} from "@/components/drive";
 import { Button, Skeleton, TorrentsSkeleton } from "@/components/ui";
 import { formatBytes, formatSpeed, filterTorrents, isTorrentComplete, cn } from "@/lib/utils";
 import { useMemo, useState } from "react";
@@ -62,8 +72,10 @@ export function TorrentsPage() {
   const bulkResume = useBulkResumeTorrents();
 
   const { data: driveAuth } = useDriveAuthStatus();
+  const { data: rcloneConfig } = useRcloneConfig();
   const [driveAuthModalOpen, setDriveAuthModalOpen] = useState(false);
   const [batchUploadModalOpen, setBatchUploadModalOpen] = useState(false);
+  const [batchRcloneModalOpen, setBatchRcloneModalOpen] = useState(false);
   const [isSelectMode, setIsSelectMode] = useState(false);
   const [sortKey, setSortKey] = useState<TorrentSortKey>("added_on");
   const [sortDir, setSortDir] = useState<SortDirection>("desc");
@@ -118,6 +130,24 @@ export function TorrentsPage() {
     }
 
     setBatchUploadModalOpen(true);
+  };
+
+  const handleBatchRcloneUpload = () => {
+    const isRcloneConfigured = Boolean(
+      rcloneConfig?.configured && (rcloneConfig?.remotes?.length ?? 0) > 0
+    );
+    if (!isRcloneConfigured) {
+      toast("rclone.conf belum terpasang di Settings", { icon: "⚙️" });
+      setBatchRcloneModalOpen(true);
+      return;
+    }
+
+    if (completedSelected.length === 0) {
+      toast.error("Only completed torrents can be uploaded via Rclone.");
+      return;
+    }
+
+    setBatchRcloneModalOpen(true);
   };
 
   if (!instance) {
@@ -259,6 +289,16 @@ export function TorrentsPage() {
                 >
                   <span className="hidden xs:inline">Upload to Drive</span>
                 </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="min-h-[38px] px-2.5 sm:px-3 text-xs text-sky-400 hover:text-sky-300 hover:border-sky-400/40"
+                  icon={<Server className="w-4 h-4 text-sky-400" />}
+                  onClick={handleBatchRcloneUpload}
+                  title={`Upload ${completedSelected.length} completed torrents via Rclone`}
+                >
+                  <span className="hidden xs:inline">Rclone</span>
+                </Button>
               </>
             )}
 
@@ -341,8 +381,9 @@ export function TorrentsPage() {
         </div>
       )}
 
-      {/* Active Drive Background Upload Tasks */}
+      {/* Active Drive & Rclone Background Upload Tasks */}
       <ActiveDriveUploads />
+      <ActiveRcloneUploads />
 
       {/* Torrent List / Table or Skeleton */}
       {isLoading ? (
@@ -375,6 +416,16 @@ export function TorrentsPage() {
       <BatchUploadToDriveModal
         open={batchUploadModalOpen}
         onClose={() => setBatchUploadModalOpen(false)}
+        torrents={completedSelected}
+        allSelectedCount={selectedArray.length}
+        onSuccess={() => {
+          clearSelection();
+        }}
+      />
+
+      <BatchUploadToRcloneModal
+        open={batchRcloneModalOpen}
+        onClose={() => setBatchRcloneModalOpen(false)}
         torrents={completedSelected}
         allSelectedCount={selectedArray.length}
         onSuccess={() => {
