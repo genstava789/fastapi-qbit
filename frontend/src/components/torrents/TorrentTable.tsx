@@ -565,9 +565,13 @@ export function TorrentTable({
   );
 
   const getDriveOpenRoute = useCallback(
-    (completed: { drive_file_id?: string } | undefined, fallbackName: string) => {
+    (
+      completed: { drive_file_id?: string; filename?: string } | undefined,
+      fallbackName: string
+    ) => {
       if (completed?.drive_file_id) {
-        return `/drive?file=${encodeURIComponent(completed.drive_file_id)}`;
+        const targetName = completed.filename || fallbackName;
+        return `/file/${encodeURIComponent(completed.drive_file_id)}/${encodeURIComponent(targetName)}`;
       }
       return `/drive?q=${encodeURIComponent(fallbackName)}`;
     },

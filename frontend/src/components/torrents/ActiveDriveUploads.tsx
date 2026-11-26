@@ -7,7 +7,7 @@ import { UploadCloud } from "lucide-react";
 
 export function ActiveDriveUploads() {
   const { data: uploads } = useDriveUploads();
-  const clearCompleted = useClearCompletedUploads();
+  const { mutate: clearCompleted } = useClearCompletedUploads();
   const markDriveUploadCompleted = useAppStore((s) => s.markDriveUploadCompleted);
 
   // Sync completed uploads to store so torrent indicators persist, then auto-purge
@@ -30,7 +30,7 @@ export function ActiveDriveUploads() {
 
     // Immediately clear completed/failed tasks from backend so they don't pile up
     if (hasCompleted) {
-      clearCompleted.mutate();
+      clearCompleted();
     }
   }, [uploads, markDriveUploadCompleted, clearCompleted]);
 

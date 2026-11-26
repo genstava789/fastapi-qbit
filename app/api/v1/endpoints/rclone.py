@@ -8,6 +8,7 @@ from fastapi.responses import StreamingResponse
 
 from app.schemas.rclone import (
     RcloneConfigResponse,
+    RcloneLinkResponse,
     RcloneListResponse,
     RcloneMkdirRequest,
     RcloneUploadProgress,
@@ -206,6 +207,30 @@ def create_rclone_dir(payload: RcloneMkdirRequest):
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Gagal membuat folder remote: {exc}",
+        ) from exc
+
+
+@router.get(
+    "/link",
+    response_model=RcloneLinkResponse,
+    summary="Get Rclone Remote File URL",
+    description="Retrieve a direct/presigned URL from the rclone remote provider using `rclone link`.",
+)
+def get_rclone_file_link(
+    remote: str = Query(..., min_length=1, description="Configured remote name"),
+    path: str = Query(..., min_length=1, description="File path inside the remote"),
+):
+    try:
+        return rclone_service.get_remote_file_link(remote=remote, path=path)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_412_PRECONDITION_FAILED, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error(f"Failed to get rclone link: {exc}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Gagal mengambil URL remote: {exc}",
         ) from exc
 
 

@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
@@ -297,7 +298,32 @@ class RcloneService:
                 "Konfigurasi rclone.conf belum tersedia atau belum memiliki remote. "
                 "Silakan pasang rclone.conf di halaman Settings terlebih dahulu."
             )
-        return status.file_path, status
+        return self._ensure_writable_runtime_config(status.file_path), status
+
+    def _ensure_writable_runtime_config(self, source_path: str) -> str:
+        """Maintain a writable runtime copy of rclone.conf outside single-file Docker bind mounts.
+
+        Rclone rewrites its config via rename() on OAuth token refresh, which fails with
+        EBUSY on single-file Docker bind mounts and causes 10s+ retry stalls.
+        """
+        runtime_path = os.path.join(tempfile.gettempdir(), "qbit_rclone_runtime.conf")
+        try:
+            src_mtime = os.path.getmtime(source_path)
+            dst_mtime = os.path.getmtime(runtime_path) if os.path.exists(runtime_path) else -1.0
+            if not os.path.exists(runtime_path) or os.path.getsize(runtime_path) == 0 or src_mtime > dst_mtime:
+                with open(source_path, "r", encoding="utf-8", errors="replace") as src:
+                    content = src.read()
+                with open(runtime_path, "w", encoding="utf-8") as dst:
+                    dst.write(content)
+                if hasattr(os, "chmod"):
+                    try:
+                        os.chmod(runtime_path, 0o600)
+                    except Exception:
+                        pass
+            return runtime_path
+        except Exception as exc:
+            logger.debug(f"Could not prepare writable runtime rclone config: {exc}")
+            return source_path
 
     def _validate_remote(self, remote: str, available_remotes: List[str]) -> str:
         """Validate remote name against active rclone.conf remotes and block injection."""
@@ -560,6 +586,7 @@ class RcloneService:
                     modified=entry.get("ModTime"),
                     is_directory=is_dir,
                     mime_type=entry.get("MimeType"),
+                    id=entry.get("ID"),
                 )
             )
 
@@ -602,6 +629,35 @@ class RcloneService:
             raise ValueError(f"Gagal membuat folder '{remote_spec}': {err_msg}")
 
         return {"success": True, "remote": clean_remote, "path": clean_path}
+
+    def get_remote_file_link(self, remote: str, path: str) -> Dict[str, str]:
+        """Fetch a direct public/presigned URL for a remote file using `rclone link`."""
+        self._ensure_rclone_binary()
+        conf_path, cfg_status = self._resolve_active_config()
+        clean_remote = self._validate_remote(remote, cfg_status.remotes)
+        clean_path = self._sanitize_remote_path(path)
+        if not clean_path:
+            raise ValueError("Path file remote tidak boleh kosong.")
+
+        remote_spec = self._build_remote_spec(clean_remote, clean_path)
+        proc = subprocess.run(
+            ["rclone", "--config", conf_path, "link", remote_spec],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=25,
+        )
+        if proc.returncode != 0:
+            err_msg = (proc.stderr or proc.stdout or "").strip() or f"rclone link exited with {proc.returncode}"
+            raise ValueError(f"Gagal mendapatkan URL remote untuk '{remote_spec}': {err_msg}")
+
+        lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
+        url = next((ln for ln in reversed(lines) if ln.startswith("http://") or ln.startswith("https://")), "")
+        if not url:
+            raise ValueError(f"Remote '{clean_remote}' tidak mengembalikan URL yang valid.")
+
+        return {"url": url, "remote": clean_remote, "path": clean_path}
 
     def get_remote_file_meta(self, remote: str, path: str) -> RcloneFileItem:
         """Inspect a single file on an rclone remote before streaming/downloading."""

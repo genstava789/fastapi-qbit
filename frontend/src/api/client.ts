@@ -22,6 +22,7 @@ import type {
   ProwlarrSearchResult,
   ProwlarrTestResponse,
   RcloneConfigResponse,
+  RcloneLinkResponse,
   RcloneListResponse,
   RcloneUploadProgress,
 } from "@/types";
@@ -585,6 +586,14 @@ export class RcloneApi {
       remote: string;
       path: string;
     }>("/rclone/mkdir", { remote, path }, { timeout: 25000 });
+    return data;
+  }
+
+  async getFileLink(remote: string, path: string): Promise<RcloneLinkResponse> {
+    const { data } = await this.client.get<RcloneLinkResponse>("/rclone/link", {
+      params: { remote, path },
+      timeout: 30000,
+    });
     return data;
   }
 

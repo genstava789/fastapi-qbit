@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useRcloneUploads, useClearCompletedRcloneUploads } from "@/hooks/useRclone";
 import { useAppStore } from "@/stores/appStore";
 import { formatBytes, formatSpeed } from "@/lib/utils";
@@ -8,32 +8,46 @@ import toast from "react-hot-toast";
 
 export function ActiveRcloneUploads() {
   const { data: uploads } = useRcloneUploads();
-  const clearCompleted = useClearCompletedRcloneUploads();
+  const { mutate: clearCompleted } = useClearCompletedRcloneUploads();
   const markRcloneUploadCompleted = useAppStore((s) => s.markRcloneUploadCompleted);
+  const notifiedIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    if (!uploads || uploads.length === 0) return;
+    if (!uploads || uploads.length === 0) {
+      notifiedIdsRef.current.clear();
+      return;
+    }
 
     let hasFinished = false;
     for (const up of uploads) {
       if (up.status === "completed") {
         hasFinished = true;
-        markRcloneUploadCompleted({
-          filename: up.filename,
-          torrent_hash: up.torrent_hash || undefined,
-          remote: up.remote,
-          remote_path: up.remote_path,
-          target_spec: up.target_spec,
-        });
-        toast.success(`Rclone upload selesai: ${up.filename} → ${up.target_spec}`);
+        if (!notifiedIdsRef.current.has(up.upload_id)) {
+          notifiedIdsRef.current.add(up.upload_id);
+          markRcloneUploadCompleted({
+            filename: up.filename,
+            torrent_hash: up.torrent_hash || undefined,
+            remote: up.remote,
+            remote_path: up.remote_path,
+            target_spec: up.target_spec,
+          });
+          toast.success(`Rclone upload selesai: ${up.filename} → ${up.target_spec}`, {
+            id: `rclone-up-${up.upload_id}`,
+          });
+        }
       } else if (up.status === "failed") {
         hasFinished = true;
-        toast.error(`Rclone upload gagal (${up.filename}): ${up.error || "Unknown error"}`);
+        if (!notifiedIdsRef.current.has(up.upload_id)) {
+          notifiedIdsRef.current.add(up.upload_id);
+          toast.error(`Rclone upload gagal (${up.filename}): ${up.error || "Unknown error"}`, {
+            id: `rclone-up-${up.upload_id}`,
+          });
+        }
       }
     }
 
     if (hasFinished) {
-      clearCompleted.mutate();
+      clearCompleted();
     }
   }, [uploads, markRcloneUploadCompleted, clearCompleted]);
 

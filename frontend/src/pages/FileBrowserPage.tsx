@@ -37,7 +37,7 @@ import {
   Download,
   Settings,
 } from "lucide-react";
-import { ListSkeleton, Skeleton, Modal, Input } from "@/components/ui";
+import { ListSkeleton, Modal, Input } from "@/components/ui";
 import { useAppStore } from "@/stores/appStore";
 import { useDriveAuthStatus, useDriveDownloads } from "@/hooks/useDrive";
 import { useRcloneApi, useRcloneConfig, useRcloneFiles } from "@/hooks/useRclone";
@@ -537,16 +537,46 @@ export function FileBrowserPage() {
     return { dirs, files, all: [...dirs, ...files] };
   }, [rcloneFilesData, searchQuery, sortBy, sortDir]);
 
-  const handleDownloadRcloneFile = (file: RcloneFileItem) => {
+  const [downloadingRemotePath, setDownloadingRemotePath] = useState<string | null>(null);
+
+  const handleDownloadRcloneFile = async (file: RcloneFileItem) => {
     if (!rcloneApi || !activeRemote) return;
-    const url = rcloneApi.getDownloadUrl(activeRemote, file.path);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = file.name;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    toast.success(`Downloading ${file.name} from ${activeRemote}...`);
+    setDownloadingRemotePath(file.path);
+    const toastId = `rclone-link-${file.path}`;
+    toast.loading(`Mengambil URL remote untuk ${file.name}...`, { id: toastId });
+    try {
+      const res = await rcloneApi.getFileLink(activeRemote, file.path);
+      toast.success(`Membuka URL download dari ${activeRemote}`, { id: toastId });
+      const opened = window.open(res.url, "_blank", "noopener,noreferrer");
+      if (!opened) {
+        window.location.assign(res.url);
+      }
+    } catch (err: any) {
+      const msg =
+        err?.response?.data?.detail ||
+        err?.message ||
+        "Gagal mendapatkan URL download dari remote.";
+      toast.error(msg, { id: toastId });
+    } finally {
+      setDownloadingRemotePath((curr) => (curr === file.path ? null : curr));
+    }
+  };
+
+  const handleCopyRcloneUrl = async (file: RcloneFileItem) => {
+    if (!rcloneApi || !activeRemote) return;
+    const toastId = `rclone-copy-url-${file.path}`;
+    toast.loading(`Mengambil URL remote...`, { id: toastId });
+    try {
+      const res = await rcloneApi.getFileLink(activeRemote, file.path);
+      await navigator.clipboard.writeText(res.url);
+      toast.success("Remote URL disalin ke clipboard", { id: toastId });
+    } catch (err: any) {
+      const msg =
+        err?.response?.data?.detail ||
+        err?.message ||
+        "Gagal mengambil URL remote.";
+      toast.error(msg, { id: toastId });
+    }
   };
 
   // Multi-select State
@@ -888,72 +918,6 @@ export function FileBrowserPage() {
       <ActiveDriveDownloads />
       <ActiveRcloneUploads />
 
-      {/* Storage Instance Quick Switcher (Root | VPS | Rclone Remotes) */}
-      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-        <button
-          type="button"
-          onClick={() => {
-            setBrowseMode("root");
-            exitSelectMode();
-          }}
-          className={cn(
-            "inline-flex items-center gap-1.5 h-8 px-3 rounded-xl text-xs font-medium border transition-colors flex-shrink-0",
-            browseMode === "root"
-              ? "bg-accent/15 text-accent border-accent/30"
-              : "bg-surface-elevated text-text-secondary border-glass-border hover:text-text-primary hover:bg-glass-hover"
-          )}
-        >
-          <FolderOpen className="w-3.5 h-3.5" />
-          <span>All Storage</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            setBrowseMode("vps");
-            setCurrentPath("/downloads");
-            exitSelectMode();
-          }}
-          className={cn(
-            "inline-flex items-center gap-1.5 h-8 px-3 rounded-xl text-xs font-medium border transition-colors flex-shrink-0",
-            browseMode === "vps"
-              ? "bg-accent/15 text-accent border-accent/30"
-              : "bg-surface-elevated text-text-secondary border-glass-border hover:text-text-primary hover:bg-glass-hover"
-          )}
-        >
-          <HardDrive className="w-3.5 h-3.5" />
-          <span>VPS Local</span>
-        </button>
-
-        {rcloneRemotes.map((rem) => {
-          const active = browseMode === "rclone" && activeRemote === rem.name;
-          return (
-            <button
-              key={rem.name}
-              type="button"
-              onClick={() => {
-                setBrowseMode("rclone");
-                setActiveRemote(rem.name);
-                setRclonePath("");
-                exitSelectMode();
-              }}
-              className={cn(
-                "inline-flex items-center gap-1.5 h-8 px-3 rounded-xl text-xs font-medium border transition-colors flex-shrink-0",
-                active
-                  ? "bg-sky-500/15 text-sky-400 border-sky-500/30"
-                  : "bg-surface-elevated text-text-secondary border-glass-border hover:text-sky-400 hover:bg-glass-hover"
-              )}
-            >
-              <Server className="w-3.5 h-3.5" />
-              <span>{rem.name}</span>
-              {rem.type && (
-                <span className="text-[10px] opacity-70 font-mono">({rem.type})</span>
-              )}
-            </button>
-          );
-        })}
-      </div>
-
       {/* ── MODE 1: ROOT STORAGE INSTANCES (Separate folders for VPS & Rclone Remotes) ── */}
       {browseMode === "root" && (
         <div className="space-y-3">
@@ -1278,10 +1242,15 @@ export function FileBrowserPage() {
                     <button
                       type="button"
                       onClick={() => handleDownloadRcloneFile(file)}
-                      className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-400 border border-sky-500/25 text-xs font-medium transition-colors"
-                      title={`Download ${file.name}`}
+                      disabled={downloadingRemotePath === file.path}
+                      className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-400 border border-sky-500/25 text-xs font-medium transition-colors disabled:opacity-50"
+                      title={`Download ${file.name} via remote URL`}
                     >
-                      <Download className="w-3.5 h-3.5" />
+                      {downloadingRemotePath === file.path ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5" />
+                      )}
                       <span className="hidden sm:inline">Download</span>
                     </button>
                     <button
@@ -1303,22 +1272,7 @@ export function FileBrowserPage() {
       {/* ── MODE 3: VPS LOCAL SERVER BROWSER ── */}
       {browseMode === "vps" && (
         <>
-      {/* Stats Summary */}
-      {isLoading ? (
-        <Skeleton className="h-4 w-44" />
-      ) : (
-        <div className="flex items-center gap-4 text-xs sm:text-sm text-text-secondary">
-          <span className="flex items-center gap-1.5 font-medium">
-            <HardDrive className="w-4 h-4 text-accent" />
-            {formatBytes(filteredTree?.size || 0)} total
-          </span>
-          <span className="text-text-muted">
-            {allFilteredFiles.length} file{allFilteredFiles.length !== 1 ? "s" : ""} listed
-          </span>
-        </div>
-      )}
-
-      {/* ── TOOLBAR: Separate Select Button, Status Filters & Drive-Style Sort Dropdown ── */}
+      {/* ── COMPACT TOOLBAR: Select & Stats on Left, Unified Filter + Sort on Right ── */}
       {isSelectMode ? (
         /* Active Selection Bar: Sleek, compact & responsive */
         <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-accent/10 border border-accent/25 text-xs w-full animate-fadeIn overflow-x-auto no-scrollbar">
@@ -1381,10 +1335,9 @@ export function FileBrowserPage() {
           </div>
         </div>
       ) : (
-        /* Normal Mode: Separated Select Button, Filter Pills & Sort Dropdown */
-        <div className="flex flex-wrap items-center justify-between gap-2.5 text-xs text-text-muted w-full">
-          {/* Left: Standalone Select Button & Status Filters */}
-          <div className="flex items-center gap-2 flex-wrap">
+        /* Normal Mode: Single Compact Row with [Select] + stats on Left, Unified [Filter & Sort] Dropdown on Right */
+        <div className="flex items-center justify-between gap-2 text-xs text-text-muted w-full">
+          <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setIsSelectMode(true)}
@@ -1395,71 +1348,80 @@ export function FileBrowserPage() {
               <span>Select</span>
             </button>
 
-            {/* Status Filter Pills: All | Seeding | Unseeded */}
-            <div className="inline-flex items-center gap-0.5 sm:gap-1 p-0.5 sm:p-1 rounded-xl bg-surface-elevated/80 border border-glass-border flex-shrink-0">
-              <button
-                type="button"
-                onClick={() => setFilterStatus("all")}
-                className={cn(
-                  "h-7 px-2 sm:px-2.5 rounded-lg text-xs font-medium transition-all flex-shrink-0",
-                  filterStatus === "all"
-                    ? "bg-accent text-white shadow-sm font-semibold"
-                    : "text-text-secondary hover:text-text-primary hover:bg-glass-hover"
-                )}
-              >
-                All
-              </button>
-              <button
-                type="button"
-                onClick={() => setFilterStatus("seeding")}
-                className={cn(
-                  "h-7 px-2 sm:px-2.5 rounded-lg text-xs font-medium transition-all flex-shrink-0",
-                  filterStatus === "seeding"
-                    ? "bg-emerald-500 text-white shadow-sm font-semibold"
-                    : "text-text-secondary hover:text-emerald-400 hover:bg-glass-hover"
-                )}
-              >
-                Seeding
-              </button>
-              <button
-                type="button"
-                onClick={() => setFilterStatus("unseeded")}
-                className={cn(
-                  "h-7 px-2 sm:px-2.5 rounded-lg text-xs font-medium transition-all flex-shrink-0",
-                  filterStatus === "unseeded"
-                    ? "bg-amber-500 text-white shadow-sm font-semibold"
-                    : "text-text-secondary hover:text-amber-400 hover:bg-glass-hover"
-                )}
-              >
-                Unseeded
-              </button>
-            </div>
-
-            <span className="text-[11px] text-text-muted hidden sm:inline">
+            <span className="text-[11px] text-text-muted truncate font-mono">
               {currentViewItems.length} {currentViewItems.length === 1 ? "item" : "items"}
+              {!isLoading && filteredTree ? ` · ${formatBytes(filteredTree.size)}` : ""}
             </span>
           </div>
 
-          {/* Right: Drive-Style Sort Dropdown Menu */}
-          <div className="flex items-center gap-1.5 flex-shrink-0 ml-auto">
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setShowSortMenu(!showSortMenu)}
-                className="flex items-center gap-1 h-8 px-2.5 rounded-lg bg-surface-elevated border border-glass-border hover:bg-glass-hover transition-colors text-text-secondary hover:text-text-primary text-[11px] sm:text-xs font-medium"
-                title="Sort files & folders"
-              >
-                <ArrowUpDown className="w-3 h-3 text-text-muted" />
-                <span>{sortLabels[sortBy]}</span>
-                <span className="text-[10px] text-accent font-bold">
-                  {sortDir === "asc" ? "↑" : "↓"}
+          {/* Unified Filter (All / Seeding / Unseeded) & Sort (Name / Size / Date) Dropdown */}
+          <div className="relative flex-shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowSortMenu(!showSortMenu)}
+              className="flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-surface-elevated border border-glass-border hover:bg-glass-hover transition-colors text-text-secondary hover:text-text-primary text-[11px] sm:text-xs font-medium"
+              title="Filter & sort files"
+            >
+              <ArrowUpDown className="w-3 h-3 text-text-muted" />
+              {filterStatus !== "all" && (
+                <span
+                  className={cn(
+                    "px-1.5 py-0.5 rounded text-[10px] font-semibold",
+                    filterStatus === "seeding"
+                      ? "bg-emerald-500/15 text-emerald-400"
+                      : "bg-amber-500/15 text-amber-400"
+                  )}
+                >
+                  {filterStatus === "seeding" ? "Seeding" : "Unseeded"}
                 </span>
-              </button>
+              )}
+              <span>{sortLabels[sortBy]}</span>
+              <span className="text-[10px] text-accent font-bold">
+                {sortDir === "asc" ? "↑" : "↓"}
+              </span>
+            </button>
 
-              {showSortMenu && (
-                <>
-                  <div className="fixed inset-0 z-40" onClick={() => setShowSortMenu(false)} />
-                  <div className="absolute right-0 top-9 z-50 min-w-[150px] bg-surface-overlay border border-glass-border rounded-xl shadow-2xl py-1 text-xs animate-fadeIn">
+            {showSortMenu && (
+              <>
+                <div className="fixed inset-0 z-40" onClick={() => setShowSortMenu(false)} />
+                <div className="absolute right-0 top-9 z-50 min-w-[210px] bg-surface-overlay border border-glass-border rounded-xl shadow-2xl p-2 space-y-2 text-xs animate-fadeIn">
+                  <div className="space-y-1">
+                    <p className="px-1.5 text-[10px] uppercase tracking-wider text-text-muted font-semibold">
+                      Status Filter
+                    </p>
+                    <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-surface-elevated border border-glass-border">
+                      {(
+                        [
+                          ["all", "All"],
+                          ["seeding", "Seeding"],
+                          ["unseeded", "Unseeded"],
+                        ] as [StatusFilter, string][]
+                      ).map(([st, label]) => (
+                        <button
+                          key={st}
+                          type="button"
+                          onClick={() => setFilterStatus(st)}
+                          className={cn(
+                            "h-7 rounded-md text-[11px] font-medium transition-colors",
+                            filterStatus === st
+                              ? st === "seeding"
+                                ? "bg-emerald-500 text-white font-semibold"
+                                : st === "unseeded"
+                                  ? "bg-amber-500 text-white font-semibold"
+                                  : "bg-accent text-white font-semibold"
+                              : "text-text-secondary hover:text-text-primary"
+                          )}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="border-t border-glass-border pt-1.5 space-y-0.5">
+                    <p className="px-1.5 pb-0.5 text-[10px] uppercase tracking-wider text-text-muted font-semibold">
+                      Sort By
+                    </p>
                     {(
                       [
                         ["name", "Name"],
@@ -1472,22 +1434,30 @@ export function FileBrowserPage() {
                         type="button"
                         onClick={() => setSorting(opt)}
                         className={cn(
-                          "w-full px-3 py-2 text-left hover:bg-glass-hover transition-colors flex items-center justify-between",
-                          sortBy === opt ? "text-accent font-semibold bg-accent/5" : "text-text-secondary"
+                          "w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-glass-hover transition-colors flex items-center justify-between",
+                          sortBy === opt
+                            ? "text-accent font-semibold bg-accent/10"
+                            : "text-text-secondary"
                         )}
                       >
                         <span>{label}</span>
                         {sortBy === opt && (
                           <span className="text-[10px] text-accent font-bold">
-                            {sortDir === "asc" ? "A-Z / Min" : "Z-A / Max"}
+                            {opt === "date"
+                              ? sortDir === "desc"
+                                ? "Newest"
+                                : "Oldest"
+                              : sortDir === "asc"
+                                ? "A-Z / Min"
+                                : "Z-A / Max"}
                           </span>
                         )}
                       </button>
                     ))}
                   </div>
-                </>
-              )}
-            </div>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -2344,7 +2314,20 @@ export function FileBrowserPage() {
               className="flex items-center gap-3 w-full px-4 min-h-[48px] rounded-xl text-sm font-medium text-sky-400 bg-sky-500/10 hover:bg-sky-500/20 transition-colors"
             >
               <Download className="w-5 h-5" />
-              Download File
+              Download File (Remote URL)
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const target = rcloneActionItem;
+                setRcloneActionItem(null);
+                handleCopyRcloneUrl(target);
+              }}
+              className="flex items-center gap-3 w-full px-4 min-h-[48px] rounded-xl text-sm font-medium text-text-primary hover:bg-glass-hover transition-colors"
+            >
+              <Copy className="w-5 h-5 text-sky-400" />
+              Copy Remote URL
             </button>
 
             <button

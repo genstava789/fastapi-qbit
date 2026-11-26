@@ -323,3 +323,14 @@ async def test_rclone_upload_browse_and_download_validation(monkeypatch, tmp_pat
         assert res.status_code == 200
         assert res.content == b"hello-rclone-world"
         assert "attachment;" in res.headers["content-disposition"]
+
+        # 7. Get direct remote URL via rclone link
+        class FakeLinkCompleted:
+            returncode = 0
+            stdout = "https://drive.google.com/open?id=fake123\n"
+            stderr = ""
+
+        monkeypatch.setattr("app.services.rclone_service.subprocess.run", lambda *args, **kwargs: FakeLinkCompleted())
+        res = await client.get("/api/v1/rclone/link", params={"remote": "gdrive", "path": "Movies/movie.mkv"})
+        assert res.status_code == 200
+        assert res.json()["url"] == "https://drive.google.com/open?id=fake123"

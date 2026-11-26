@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useParams, useNavigate, useLocation, Link } from "react-router-dom";
 import {
   useDriveFileMeta,
@@ -121,6 +121,15 @@ export function FilePreviewPage() {
   const { data: authStatus } = useDriveAuthStatus();
   const { data: file, isLoading, error } = useDriveFileMeta(fileId);
   const deleteMutation = useDeleteDriveFile();
+
+  useEffect(() => {
+    if (file && file.mimeType === "application/vnd.google-apps.folder") {
+      navigate(`/drive?folder=${encodeURIComponent(file.id)}`, {
+        replace: true,
+        state: { folderName: file.name },
+      });
+    }
+  }, [file, navigate]);
 
   const rawParentId = file?.parentId ?? file?.parents?.[0] ?? navState?.fromFolderId;
   const shouldFetchParentPath =

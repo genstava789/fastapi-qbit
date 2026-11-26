@@ -293,6 +293,16 @@ describe("RcloneApi client", () => {
     expect(rcloneApi.getDownloadUrl("gdrive", "Movies/ubuntu.iso")).toBe(
       "https://keen-shore.nyc.boxd.sh/api/v1/rclone/download?remote=gdrive&path=Movies%2Fubuntu.iso"
     );
+
+    mockClient.get.mockResolvedValueOnce({
+      data: { url: "https://nexus49rd.s3.hf.co/cloud/ubuntu.iso", remote: "hf", path: "cloud/ubuntu.iso" },
+    });
+    const linkRes = await rcloneApi.getFileLink("hf", "cloud/ubuntu.iso");
+    expect(mockClient.get).toHaveBeenCalledWith("/rclone/link", {
+      params: { remote: "hf", path: "cloud/ubuntu.iso" },
+      timeout: 30000,
+    });
+    expect(linkRes.url).toBe("https://nexus49rd.s3.hf.co/cloud/ubuntu.iso");
   });
 });
 

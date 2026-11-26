@@ -51,6 +51,13 @@ class RcloneFileItem(BaseModel):
     modified: Optional[str] = None
     is_directory: bool = False
     mime_type: Optional[str] = None
+    id: Optional[str] = None
+
+
+class RcloneLinkResponse(BaseModel):
+    url: str
+    remote: str
+    path: str
 
 
 class RcloneListResponse(BaseModel):

@@ -288,6 +288,13 @@ export interface RcloneFileItem {
   modified?: string | null;
   is_directory: boolean;
   mime_type?: string | null;
+  id?: string | null;
+}
+
+export interface RcloneLinkResponse {
+  url: string;
+  remote: string;
+  path: string;
 }
 
 export interface RcloneListResponse {
