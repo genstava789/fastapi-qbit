@@ -1,7 +1,6 @@
 import { useState, useMemo, useEffect, useRef } from "react";
 import { useSearchParams, useParams, useNavigate, useLocation } from "react-router-dom";
 import {
-  useDriveApi,
   useDriveAuthStatus,
   useDriveFiles,
   useDriveBreadcrumb,
@@ -10,10 +9,9 @@ import {
   useRenameDriveFile,
   useBatchDeleteDriveFiles,
 } from "@/hooks/useDrive";
-import { directExchangeAuthCode, directDownloadFile, directGetFileMeta } from "@/api/gdriveDirect";
+import { directExchangeAuthCode, downloadDriveFile, directGetFileMeta } from "@/api/gdriveDirect";
 import { useQueryClient } from "@tanstack/react-query";
-import { useActiveInstance } from "@/hooks/useTorrents";
-import { useAppStore } from "@/stores/appStore";
+import { useHealth } from "@/hooks/useTorrents";
 import { formatBytes, formatCompactDate, cn } from "@/lib/utils";
 import {
   getDefaultDriveSortDir,
@@ -103,9 +101,9 @@ type ViewMode = "list" | "grid";
 // ---------------------------------------------------------------------------
 
 export function DrivePage() {
-  const api = useDriveApi();
   const qc = useQueryClient();
-  const instance = useActiveInstance();
+  const { data: health, isError: healthError } = useHealth();
+  const isBackendOnline = Boolean(health && !healthError);
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const location = useLocation();
@@ -317,27 +315,48 @@ export function DrivePage() {
 
   const handleDownload = async (file: DriveFileItem) => {
     try {
-      toast.loading(`Downloading ${file.name}...`, { id: `dl-${file.id}` });
-      await directDownloadFile(file.id, file.name, file.mimeType, (p) => {
+      toast.loading(`Mempersiapkan download ${file.name}...`, { id: `dl-${file.id}` });
+      const mode = await downloadDriveFile(file, (p) => {
         if (p.speed) {
-          toast.loading(`Downloading ${file.name} (${p.percent}% - ${p.speed})...`, { id: `dl-${file.id}` });
+          toast.loading(`Downloading ${file.name} (${p.percent}% - ${p.speed})...`, {
+            id: `dl-${file.id}`,
+          });
         }
       });
-      toast.success(`Download ready: ${file.name}`, { id: `dl-${file.id}` });
-    } catch {
-      // Direct browser fallback (webContentLink or /download.aspx with token)
-      const token = useAppStore.getState().gdriveAccessToken;
+      toast.success(
+        mode === "edge" ? `Memulai download: ${file.name}` : `Download ready: ${file.name}`,
+        { id: `dl-${file.id}` }
+      );
+    } catch (err: any) {
       if (file.webContentLink) {
-        window.open(file.webContentLink, "_blank");
+        window.open(file.webContentLink, "_blank", "noopener,noreferrer");
         toast.dismiss(`dl-${file.id}`);
       } else {
-        const fallbackUrl = `/download.aspx?id=${file.id}&name=${encodeURIComponent(file.name)}${
-          token ? `&token=${encodeURIComponent(token)}` : ""
-        }`;
-        window.location.href = fallbackUrl;
-        toast.dismiss(`dl-${file.id}`);
+        toast.error(err?.message || `Gagal mendownload ${file.name}`, {
+          id: `dl-${file.id}`,
+        });
       }
     }
+  };
+
+  const handleOpenUploadToServerModal = () => {
+    if (!isBackendOnline) {
+      toast.error(
+        "Backend VPS sedang offline. Fitur upload dari VPS memerlukan backend, tetapi browse & download Drive tetap berjalan normal."
+      );
+      return;
+    }
+    setUploadModalOpen(true);
+  };
+
+  const handleOpenCopyToServer = (items: DriveFileItem[]) => {
+    if (!isBackendOnline) {
+      toast.error(
+        "Backend VPS sedang offline. Gunakan Download File untuk mengunduh langsung ke perangkat Anda."
+      );
+      return;
+    }
+    setCopyToServerItems(items);
   };
 
   const handlePreview = (file: DriveFileItem) => {
@@ -519,8 +538,8 @@ export function DrivePage() {
 
   return (
     <div className="space-y-3">
-      {/* ── Active Background Downloads to Local Server ── */}
-      <ActiveDriveDownloads />
+      {/* ── Active Background Downloads to Local Server (only when backend online) ── */}
+      {isBackendOnline && <ActiveDriveDownloads />}
 
       {/* ── Tier 1: Page Header Row (No 'Connected' badge, distinct FolderPlus icon) ── */}
       <div className="flex items-center justify-between gap-3">
@@ -531,6 +550,14 @@ export function DrivePage() {
           <h1 className="text-lg sm:text-xl font-bold text-text-primary truncate">
             {S.title}
           </h1>
+          {!isBackendOnline && (
+            <span
+              className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 flex-shrink-0"
+              title="Backend VPS sedang offline — browsing dan download Google Drive berjalan mandiri secara langsung"
+            >
+              Standalone
+            </span>
+          )}
         </div>
 
         {/* Action Buttons: distinct FolderPlus and Upload buttons */}
@@ -550,9 +577,16 @@ export function DrivePage() {
           {/* Upload server file */}
           <button
             type="button"
-            onClick={() => setUploadModalOpen(true)}
-            className="min-h-[36px] px-2.5 sm:px-3 flex items-center justify-center gap-1.5 rounded-xl bg-accent hover:bg-accent-hover text-white text-xs sm:text-sm font-medium transition-colors shadow-sm shadow-accent/20"
-            title={S.uploadTitle}
+            onClick={handleOpenUploadToServerModal}
+            className={cn(
+              "min-h-[36px] px-2.5 sm:px-3 flex items-center justify-center gap-1.5 rounded-xl bg-accent hover:bg-accent-hover text-white text-xs sm:text-sm font-medium transition-colors shadow-sm shadow-accent/20",
+              !isBackendOnline && "opacity-60"
+            )}
+            title={
+              isBackendOnline
+                ? S.uploadTitle
+                : "Upload dari VPS tidak tersedia saat backend offline"
+            }
           >
             <UploadCloud className="w-4 h-4 flex-shrink-0" />
             <span className="hidden sm:inline">{S.upload}</span>
@@ -708,7 +742,7 @@ export function DrivePage() {
                         const selectedItems = filteredItems.all.filter((item) =>
                           selectedIds.has(item.id)
                         );
-                        setCopyToServerItems(selectedItems);
+                        handleOpenCopyToServer(selectedItems);
                       }}
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500 hover:bg-sky-600 text-white text-[11px] font-medium shadow-sm transition-colors"
                       title="Copy selected items to local VPS server"
@@ -1029,7 +1063,7 @@ export function DrivePage() {
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          setCopyToServerItems([file]);
+                          handleOpenCopyToServer([file]);
                         }}
                         className="hidden sm:flex min-w-[32px] min-h-[32px] items-center justify-center rounded-lg text-sky-400 hover:bg-sky-400/15 transition-colors opacity-0 group-hover:opacity-100"
                         title="Copy to Local Server (Pull to VPS)"
@@ -1266,7 +1300,7 @@ export function DrivePage() {
               onClick={() => {
                 const item = actionSheetItem;
                 setActionSheetItem(null);
-                setCopyToServerItems([item]);
+                handleOpenCopyToServer([item]);
               }}
               className="flex items-center gap-3 w-full px-4 min-h-[44px] rounded-xl text-sm font-medium text-text-primary hover:bg-glass-hover transition-colors"
             >

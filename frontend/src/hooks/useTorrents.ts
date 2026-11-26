@@ -32,18 +32,21 @@ export function useHealth() {
   });
 }
 
-export function useTorrents(params?: {
-  status_filter?: string;
-  category?: string;
-  tag?: string;
-}) {
+export function useTorrents(
+  params?: {
+    status_filter?: string;
+    category?: string;
+    tag?: string;
+  },
+  enabled = true
+) {
   const api = useApi();
   const instance = useActiveInstance();
   return useQuery({
     queryKey: ["torrents", instance?.id, params],
     queryFn: () => api!.listTorrents(params),
-    enabled: !!api,
-    refetchInterval: 3000,
+    enabled: !!api && enabled,
+    refetchInterval: enabled ? 3000 : false,
   });
 }
 

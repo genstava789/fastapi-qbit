@@ -11,7 +11,8 @@ import {
   directEmptyTrash,
   getValidAccessToken,
   directTestConnection,
-  directDownloadFile,
+  buildEdgeDownloadUrl,
+  downloadDriveFile,
 } from "./gdriveDirect";
 
 describe("gdriveDirect", () => {
@@ -260,5 +261,126 @@ describe("gdriveDirect", () => {
     expect(res.success).toBe(true);
     expect(res.user).toBe("Tester User");
     expect(res.email).toBe("test@gmail.com");
+  });
+
+  it("refreshes OAuth token directly without backend and builds Edge download URL", async () => {
+    useAppStore.setState({
+      gdriveAccessToken: "expired-token",
+      gdriveTokenExpiry: Date.now() - 10000,
+      gdriveRefreshToken: "valid-refresh-token",
+      gdriveClientId: "test-client-id",
+      gdriveClientSecret: "test-client-secret",
+    });
+
+    globalThis.fetch = vi.fn().mockImplementation((url: string) => {
+      if (url === "https://oauth2.googleapis.com/token") {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            access_token: "fresh-direct-token",
+            expires_in: 3600,
+          }),
+        });
+      }
+      if (String(url).includes("/drive/sync-token")) {
+        return Promise.reject(new Error("Connection refused: backend stopped"));
+      }
+      return Promise.reject(new Error(`Unexpected URL: ${url}`));
+    });
+
+    const token = await getValidAccessToken();
+    expect(token).toBe("fresh-direct-token");
+
+    const edgeUrl = buildEdgeDownloadUrl("file-99", "movie 1080p.mkv", token);
+    expect(edgeUrl).toBe("/download.aspx?id=file-99&name=movie+1080p.mkv&token=fresh-direct-token");
+  });
+
+  it("downloads via Edge proxy without touching backend when X-Accelerated-By header is present", async () => {
+    const mockClick = vi.fn();
+    const fakeAnchor = { href: "", download: "", click: mockClick };
+    const origDocument = globalThis.document;
+    (globalThis as any).document = {
+      createElement: vi.fn(() => fakeAnchor),
+      body: {
+        appendChild: vi.fn(),
+        removeChild: vi.fn(),
+      },
+    };
+
+    try {
+      globalThis.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          "X-Accelerated-By": "Cloudflare Workers Edge (GDI Proxy)",
+        }),
+      });
+
+      const mode = await downloadDriveFile({
+        id: "file-777",
+        name: "episode.mkv",
+        mimeType: "video/x-matroska",
+      });
+
+      expect(mode).toBe("edge");
+      expect(mockClick).toHaveBeenCalledTimes(1);
+      expect(fakeAnchor.href).toContain("/download.aspx?id=file-777&name=episode.mkv&token=test-valid-token");
+    } finally {
+      (globalThis as any).document = origDocument;
+    }
+  });
+
+  it("falls back to direct Google Drive API download if Edge proxy is unavailable", async () => {
+    const mockClick = vi.fn();
+    const origDocument = globalThis.document;
+    const origCreateObjectUrl = URL.createObjectURL;
+    const origRevokeObjectUrl = URL.revokeObjectURL;
+
+    const fakeAnchor = { href: "", download: "", click: mockClick };
+    (globalThis as any).document = {
+      createElement: vi.fn(() => fakeAnchor),
+      body: {
+        appendChild: vi.fn(),
+        removeChild: vi.fn(),
+      },
+    };
+    URL.createObjectURL = vi.fn(() => "blob:mock-url");
+    URL.revokeObjectURL = vi.fn();
+
+    globalThis.fetch = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (String(url).startsWith("/download.aspx") && init?.method === "HEAD") {
+        // Local Vite dev returns index.html without X-Accelerated-By
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: new Headers({ "Content-Type": "text/html" }),
+        });
+      }
+      if (String(url).includes("https://www.googleapis.com/drive/v3/files/file-888?alt=media")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          blob: async () => new Blob(["hello"]),
+        });
+      }
+      return Promise.reject(new Error(`Unexpected URL: ${url}`));
+    });
+
+    try {
+      const mode = await downloadDriveFile({
+        id: "file-888",
+        name: "notes.txt",
+        mimeType: "text/plain",
+      });
+      expect(mode).toBe("direct");
+      expect(mockClick).toHaveBeenCalledTimes(1);
+      expect(fakeAnchor.download).toBe("notes.txt");
+    } finally {
+      (globalThis as any).document = origDocument;
+      URL.createObjectURL = origCreateObjectUrl;
+      URL.revokeObjectURL = origRevokeObjectUrl;
+    }
   });
 });

@@ -93,6 +93,7 @@ async function getAccessToken(
   const resp = await fetch(tokenUrl, {
     method: "GET",
     headers: { Accept: "application/json" },
+    signal: AbortSignal.timeout(3000),
   });
 
   if (!resp.ok) {
@@ -273,18 +274,23 @@ async function streamGoogleDriveFile(
       const fallbackHeaders: Record<string, string> = {};
       if (clientRange) fallbackHeaders["Range"] = clientRange;
 
-      const backendResp = await fetch(fallbackUrl, {
-        headers: fallbackHeaders,
-      });
-
-      if (backendResp.ok || backendResp.status === 206) {
-        const fbHeaders = new Headers(backendResp.headers);
-        fbHeaders.set("Access-Control-Allow-Origin", "*");
-        fbHeaders.set("X-Stream-Source", "Backend-Fallback");
-        return new Response(backendResp.body, {
-          status: backendResp.status,
-          headers: fbHeaders,
+      try {
+        const backendResp = await fetch(fallbackUrl, {
+          headers: fallbackHeaders,
+          signal: AbortSignal.timeout(3000),
         });
+
+        if (backendResp.ok || backendResp.status === 206) {
+          const fbHeaders = new Headers(backendResp.headers);
+          fbHeaders.set("Access-Control-Allow-Origin", "*");
+          fbHeaders.set("X-Stream-Source", "Backend-Fallback");
+          return new Response(backendResp.body, {
+            status: backendResp.status,
+            headers: fbHeaders,
+          });
+        }
+      } catch {
+        // Backend offline/unreachable; fall through to return Google Drive API error
       }
 
       // Return structured JSON error instead of corrupt HTML

@@ -16,11 +16,6 @@ export function Header() {
   const setSearchQuery = useAppStore((s) => s.setSearchQuery);
   const setAddTorrentModalOpen = useAppStore((s) => s.setAddTorrentModalOpen);
   const setMobileMenuOpen = useAppStore((s) => s.setMobileMenuOpen);
-  const activeInstance = useActiveInstance();
-  const { data: health } = useHealth();
-  const { data: torrents } = useTorrents();
-  const [focused, setFocused] = useState(false);
-
   const isTorrentsRoute = location.pathname === "/torrents";
   const isFilesRoute = location.pathname === "/files";
   const isDriveRoute =
@@ -29,6 +24,11 @@ export function Header() {
     location.pathname.startsWith("/preview/") ||
     location.pathname.startsWith("/folder/");
   const isInlineFilterRoute = isTorrentsRoute || isFilesRoute;
+
+  const activeInstance = useActiveInstance();
+  const { data: health } = useHealth();
+  const { data: torrents } = useTorrents(undefined, !isDriveRoute);
+  const [focused, setFocused] = useState(false);
 
   const placeholder = isTorrentsRoute
     ? S.searchTorrentsPlaceholder

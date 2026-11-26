@@ -3,10 +3,10 @@ import { useParams, useNavigate, useLocation, Link } from "react-router-dom";
 import {
   useDriveFileMeta,
   useDriveBreadcrumb,
-  useDriveApi,
   useDriveAuthStatus,
   useDeleteDriveFile,
 } from "@/hooks/useDrive";
+import { buildEdgeDownloadUrl, downloadDriveFile } from "@/api/gdriveDirect";
 import { formatBytes, formatCompactDate } from "@/lib/utils";
 import { UI_STRINGS } from "@/lib/strings";
 import { Skeleton, Badge } from "@/components/ui";
@@ -111,7 +111,6 @@ export function FilePreviewPage() {
   const { fileId, fileName } = useParams<{ fileId: string; fileName?: string }>();
   const navigate = useNavigate();
   const location = useLocation();
-  const api = useDriveApi();
 
   const navState = location.state as {
     fromFolderId?: string;
@@ -133,7 +132,7 @@ export function FilePreviewPage() {
 
   const rawParentId = file?.parentId ?? file?.parents?.[0] ?? navState?.fromFolderId;
   const shouldFetchParentPath =
-    Boolean(api) &&
+    Boolean(authStatus?.authenticated) &&
     !file?.breadcrumbs &&
     Boolean(rawParentId) &&
     rawParentId !== "root";
@@ -177,7 +176,7 @@ export function FilePreviewPage() {
   const [imageError, setImageError] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
 
-  const canDelete = Boolean(api && authStatus?.authenticated);
+  const canDelete = Boolean(authStatus?.authenticated);
   const displayName = file?.name || fileName || S.fallbackTitle;
   const category = getFileCategory(file?.mimeType || "", displayName);
 
@@ -186,12 +185,38 @@ export function FilePreviewPage() {
   const tokenParam = gdriveToken ? `&token=${encodeURIComponent(gdriveToken)}` : "";
 
   const proxyDownloadUrl = fileId
-    ? `/download.aspx?id=${fileId}&name=${encodeURIComponent(displayName)}${tokenParam}`
+    ? buildEdgeDownloadUrl(fileId, displayName, gdriveToken)
     : `/download.aspx?name=${encodeURIComponent(displayName)}`;
   const fullDownloadUrl =
     typeof window !== "undefined"
       ? new URL(proxyDownloadUrl, window.location.origin).href
       : proxyDownloadUrl;
+
+  const handleDirectDownload = async (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (!fileId) return;
+    e.preventDefault();
+    try {
+      toast.loading(`Mempersiapkan download ${displayName}...`, { id: `preview-dl-${fileId}` });
+      const mode = await downloadDriveFile(
+        { id: fileId, name: displayName, mimeType: file?.mimeType || "" },
+        (p) => {
+          if (p.speed) {
+            toast.loading(`Downloading ${displayName} (${p.percent}% - ${p.speed})...`, {
+              id: `preview-dl-${fileId}`,
+            });
+          }
+        }
+      );
+      toast.success(
+        mode === "edge" ? `Memulai download: ${displayName}` : `Download ready: ${displayName}`,
+        { id: `preview-dl-${fileId}` }
+      );
+    } catch (err: any) {
+      toast.error(err?.message || `Gagal mendownload ${displayName}`, {
+        id: `preview-dl-${fileId}`,
+      });
+    }
+  };
 
   // Inline stream for video/audio players via Cloudflare Edge
   const streamUrl = fileId
@@ -481,6 +506,7 @@ export function FilePreviewPage() {
             <a
               href={proxyDownloadUrl}
               download={displayName}
+              onClick={handleDirectDownload}
               className="h-10 sm:h-9 px-3.5 rounded-xl sm:rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium transition-colors flex items-center justify-center gap-1.5 shadow-sm shadow-accent/20"
               title={S.directDownloadTitle}
             >

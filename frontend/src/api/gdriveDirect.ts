@@ -71,16 +71,19 @@ export async function syncTokenToBackend(
     const activeInstance = store.instances.find((i) => i.id === store.activeInstanceId) || store.instances[0];
     if (!activeInstance?.url) return;
     const url = `${activeInstance.url.replace(/\/+$/, "")}${activeInstance.apiPrefix || "/api/v1"}/drive/sync-token`;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 2000);
     await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
       body: JSON.stringify({
         access_token: accessToken,
         refresh_token: refreshToken || store.gdriveRefreshToken || undefined,
         client_id: clientId || store.gdriveClientId || DEFAULT_GDRIVE_CLIENT_ID || undefined,
         client_secret: clientSecret || store.gdriveClientSecret || DEFAULT_GDRIVE_CLIENT_SECRET || undefined,
       }),
-    });
+    }).finally(() => clearTimeout(timeoutId));
   } catch (err) {
     console.debug("Backend token sync skipped or failed:", err);
   }
@@ -148,12 +151,11 @@ export async function getValidAccessToken(forceRefresh = false): Promise<string>
     try {
       const backendUrl = `${activeInstance.url.replace(/\/+$/, "")}${activeInstance.apiPrefix || "/api/v1"}/drive/token`;
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 2500);
+      const timeoutId = setTimeout(() => controller.abort(), 1500);
       const backendRes = await fetch(backendUrl, {
         headers: { Accept: "application/json" },
         signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
+      }).finally(() => clearTimeout(timeoutId));
       if (backendRes.ok) {
         const data = await backendRes.json();
         if (data.access_token) {
@@ -173,8 +175,8 @@ export async function getValidAccessToken(forceRefresh = false): Promise<string>
     }
   }
 
-  // 4. If we have a current token even if close to expiry, use it as last resort
-  if (currentToken) {
+  // 4. If we have a current token even if close to expiry (and not recovering from 401), use it as last resort
+  if (!forceRefresh && currentToken) {
     return currentToken;
   }
 
@@ -551,27 +553,33 @@ export async function directDownloadFile(
   mimeType = "",
   onProgress?: (p: { percent: number; loaded: number; speed?: string }) => void
 ): Promise<void> {
-  const token = await getValidAccessToken();
+  let token = await getValidAccessToken();
 
-  let downloadUrl: string;
   let exportExt = "";
-
-  // Handle Google Workspace documents export
   const exportEntry = WORKSPACE_EXPORT_FORMATS[mimeType];
-  if (exportEntry) {
-    downloadUrl = `${GDRIVE_API_BASE}/files/${encodeURIComponent(
-      fileId
-    )}/export?mimeType=${encodeURIComponent(exportEntry.mime)}`;
-    exportExt = `.${exportEntry.ext}`;
-  } else {
-    downloadUrl = `${GDRIVE_API_BASE}/files/${encodeURIComponent(
+  const buildDownloadUrl = () => {
+    if (exportEntry) {
+      exportExt = `.${exportEntry.ext}`;
+      return `${GDRIVE_API_BASE}/files/${encodeURIComponent(
+        fileId
+      )}/export?mimeType=${encodeURIComponent(exportEntry.mime)}`;
+    }
+    return `${GDRIVE_API_BASE}/files/${encodeURIComponent(
       fileId
     )}?alt=media&supportsAllDrives=true`;
-  }
+  };
 
-  const response = await fetch(downloadUrl, {
+  const downloadUrl = buildDownloadUrl();
+  let response = await fetch(downloadUrl, {
     headers: { Authorization: `Bearer ${token}` },
   });
+
+  if (response.status === 401) {
+    token = await getValidAccessToken(true);
+    response = await fetch(downloadUrl, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  }
 
   if (!response.ok) {
     const errText = await response.text().catch(() => "");
@@ -715,6 +723,57 @@ export function directGetAuthUrl(redirectUri?: string): string {
   });
 
   return `https://accounts.google.com/o/oauth2/auth?${params.toString()}`;
+}
+
+/**
+ * Build same-origin Cloudflare Edge download proxy URL with optional fresh OAuth token.
+ */
+export function buildEdgeDownloadUrl(
+  fileId: string,
+  fileName: string,
+  token?: string | null
+): string {
+  const params = new URLSearchParams({ id: fileId, name: fileName });
+  if (token) {
+    params.set("token", token);
+  }
+  return `/download.aspx?${params.toString()}`;
+}
+
+/**
+ * Download a Drive file without backend dependency.
+ * Prefers Cloudflare Edge proxy streaming with a freshly validated OAuth token
+ * (avoids buffering large files in browser RAM), falling back to direct API fetch.
+ */
+export async function downloadDriveFile(
+  file: Pick<DriveFileItem, "id" | "name" | "mimeType">,
+  onProgress?: (p: { percent: number; loaded: number; speed?: string }) => void
+): Promise<"edge" | "direct"> {
+  let token = await getValidAccessToken();
+  let edgeUrl = buildEdgeDownloadUrl(file.id, file.name, token);
+
+  try {
+    let headRes = await fetch(edgeUrl, { method: "HEAD" });
+    if (headRes.status === 401 || headRes.status === 502) {
+      token = await getValidAccessToken(true);
+      edgeUrl = buildEdgeDownloadUrl(file.id, file.name, token);
+      headRes = await fetch(edgeUrl, { method: "HEAD" });
+    }
+    if (headRes.ok && headRes.headers.get("X-Accelerated-By")) {
+      const a = document.createElement("a");
+      a.href = edgeUrl;
+      a.download = file.name;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      return "edge";
+    }
+  } catch {
+    // Edge proxy unavailable (e.g. local Vite dev) -> fallback to direct API download
+  }
+
+  await directDownloadFile(file.id, file.name, file.mimeType, onProgress);
+  return "direct";
 }
 
 /**

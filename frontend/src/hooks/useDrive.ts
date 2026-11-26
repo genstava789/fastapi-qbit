@@ -356,13 +356,14 @@ export function useBatchUploadToDrive() {
   });
 }
 
-export function useDriveDownloads() {
+export function useDriveDownloads(enabled = true) {
   const api = useDriveApi();
   const instance = useActiveInstance();
   return useQuery({
     queryKey: ["drive-downloads", instance?.id],
     queryFn: () => api!.listDownloadsToServer(),
-    enabled: !!api,
+    enabled: !!api && enabled,
+    retry: false,
     refetchInterval: (query) => {
       const data = query.state.data;
       const hasActive = data?.some(
