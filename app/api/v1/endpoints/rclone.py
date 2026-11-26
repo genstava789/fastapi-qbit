@@ -8,6 +8,8 @@ from fastapi.responses import StreamingResponse
 
 from app.schemas.rclone import (
     RcloneConfigResponse,
+    RcloneContentRequest,
+    RcloneContentResponse,
     RcloneLinkResponse,
     RcloneListResponse,
     RcloneMkdirRequest,
@@ -90,6 +92,38 @@ async def upload_rclone_config_file(file: UploadFile = File(...)):
 )
 def delete_rclone_config():
     return rclone_service.delete_config()
+
+
+@router.get(
+    "/config/content",
+    response_model=RcloneContentResponse,
+    summary="Get Rclone Configuration Raw Content",
+    description="Returns the raw text contents of the active rclone.conf file for preview and editing.",
+)
+def get_rclone_config_content():
+    return rclone_service.get_config_content()
+
+
+@router.put(
+    "/config/content",
+    response_model=RcloneConfigResponse,
+    summary="Update Rclone Configuration Raw Content",
+    description="Validates and saves edited rclone.conf raw text content directly to the server.",
+)
+def update_rclone_config_content(payload: RcloneContentRequest):
+    try:
+        return rclone_service.save_from_file_content(payload.content)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    except Exception as exc:
+        logger.error(f"Failed to save rclone config content: {exc}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Gagal menyimpan konfigurasi rclone: {exc}",
+        ) from exc
 
 
 # ── Upload to Rclone Remote ───────────────────────────────────────────────

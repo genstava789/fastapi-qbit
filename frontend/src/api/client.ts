@@ -22,6 +22,7 @@ import type {
   ProwlarrSearchResult,
   ProwlarrTestResponse,
   RcloneConfigResponse,
+  RcloneContentResponse,
   RcloneLinkResponse,
   RcloneListResponse,
   RcloneUploadProgress,
@@ -524,6 +525,18 @@ export class RcloneApi {
 
   async deleteConfig(): Promise<RcloneConfigResponse> {
     const { data } = await this.client.delete<RcloneConfigResponse>("/rclone/config");
+    return data;
+  }
+
+  async getConfigContent(): Promise<RcloneContentResponse> {
+    const { data } = await this.client.get<RcloneContentResponse>("/rclone/config/content");
+    return data;
+  }
+
+  async saveConfigContent(content: string): Promise<RcloneConfigResponse> {
+    const { data } = await this.client.put<RcloneConfigResponse>("/rclone/config/content", {
+      content,
+    });
     return data;
   }
 

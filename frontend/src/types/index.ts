@@ -297,6 +297,13 @@ export interface RcloneLinkResponse {
   path: string;
 }
 
+export interface RcloneContentResponse {
+  configured: boolean;
+  content: string;
+  file_path?: string | null;
+  file_size: number;
+}
+
 export interface RcloneListResponse {
   remote: string;
   remote_type?: string | null;

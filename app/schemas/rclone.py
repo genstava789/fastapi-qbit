@@ -21,6 +21,17 @@ class RcloneUrlRequest(BaseModel):
     url: str = Field(..., min_length=1, description="Raw GitHub, Gist, or direct URL containing rclone.conf content")
 
 
+class RcloneContentRequest(BaseModel):
+    content: str = Field(..., min_length=1, description="Raw rclone.conf INI configuration content")
+
+
+class RcloneContentResponse(BaseModel):
+    configured: bool
+    content: str = ""
+    file_path: Optional[str] = None
+    file_size: int = 0
+
+
 class RcloneUploadRequest(BaseModel):
     remote: str = Field(..., min_length=1, description="Target rclone remote name")
     remote_path: str = Field(default="", description="Target folder path inside the rclone remote")

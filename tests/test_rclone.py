@@ -212,6 +212,20 @@ async def test_rclone_api_endpoints(monkeypatch, tmp_path):
         assert data["configured"] is True
         assert "gdrive" in data["remotes"]
 
+        # 3b. GET & PUT /config/content
+        res = await client.get("/api/v1/rclone/config/content")
+        assert res.status_code == 200
+        assert "[gdrive]" in res.json()["content"]
+
+        updated_conf = SAMPLE_RCLONE_CONF + "\n[mega]\ntype = mega\n"
+        res = await client.put("/api/v1/rclone/config/content", json={"content": updated_conf})
+        assert res.status_code == 200
+        assert "mega" in res.json()["remotes"]
+
+        # Reject invalid raw content
+        res = await client.put("/api/v1/rclone/config/content", json={"content": "plain invalid text"})
+        assert res.status_code == 400
+
         # 4. DELETE /config
         res = await client.delete("/api/v1/rclone/config")
         assert res.status_code == 200

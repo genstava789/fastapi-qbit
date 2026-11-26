@@ -6,6 +6,7 @@ vi.mock("axios", () => {
   const mockAxiosInstance = {
     get: vi.fn(),
     post: vi.fn(),
+    put: vi.fn(),
     delete: vi.fn(),
     patch: vi.fn(),
     defaults: { baseURL: "https://keen-shore.nyc.boxd.sh/api/v1" },
@@ -303,6 +304,22 @@ describe("RcloneApi client", () => {
       timeout: 30000,
     });
     expect(linkRes.url).toBe("https://nexus49rd.s3.hf.co/cloud/ubuntu.iso");
+
+    mockClient.get.mockResolvedValueOnce({
+      data: { configured: true, content: "[hf]\ntype = s3\n", file_size: 15 },
+    });
+    const contentRes = await rcloneApi.getConfigContent();
+    expect(mockClient.get).toHaveBeenCalledWith("/rclone/config/content");
+    expect(contentRes.content).toContain("[hf]");
+
+    mockClient.put.mockResolvedValueOnce({
+      data: { configured: true, remotes: ["hf"], file_size: 15 },
+    });
+    const updateRes = await rcloneApi.saveConfigContent("[hf]\ntype = s3\n");
+    expect(mockClient.put).toHaveBeenCalledWith("/rclone/config/content", {
+      content: "[hf]\ntype = s3\n",
+    });
+    expect(updateRes.remotes).toEqual(["hf"]);
   });
 });
 

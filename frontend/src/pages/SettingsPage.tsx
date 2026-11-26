@@ -24,6 +24,10 @@ import {
   Link,
   FileText,
   CheckCircle2,
+  Code2,
+  Copy,
+  Check,
+  RotateCcw,
 } from "lucide-react";
 import type { Instance, RcloneConfigResponse } from "@/types";
 import { RcloneApi } from "@/api/client";
@@ -220,6 +224,10 @@ function RcloneConfigCard() {
   const [urlInput, setUrlInput] = useState("");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [savedContent, setSavedContent] = useState("");
+  const [editorContent, setEditorContent] = useState("");
+  const [isSavingEditor, setIsSavingEditor] = useState(false);
+  const [copiedConfig, setCopiedConfig] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{
     type: "success" | "error";
     text: string;
@@ -237,6 +245,18 @@ function RcloneConfigCard() {
     try {
       const data = await api.getConfig();
       setConfig(data);
+      if (data.configured) {
+        try {
+          const contentData = await api.getConfigContent();
+          setSavedContent(contentData.content || "");
+          setEditorContent(contentData.content || "");
+        } catch (err) {
+          console.error("Failed to load rclone config content:", err);
+        }
+      } else {
+        setSavedContent("");
+        setEditorContent("");
+      }
     } catch (err: any) {
       console.error("Failed to load rclone config:", err);
     } finally {
@@ -250,8 +270,23 @@ function RcloneConfigCard() {
       setIsFetching(true);
       api
         .getConfig()
-        .then((data) => {
-          if (active) setConfig(data);
+        .then(async (data) => {
+          if (!active) return;
+          setConfig(data);
+          if (data.configured) {
+            try {
+              const contentData = await api.getConfigContent();
+              if (active) {
+                setSavedContent(contentData.content || "");
+                setEditorContent(contentData.content || "");
+              }
+            } catch (err) {
+              console.error("Failed to load rclone config content:", err);
+            }
+          } else {
+            setSavedContent("");
+            setEditorContent("");
+          }
         })
         .catch((err) => {
           console.error("Failed to load rclone config:", err);
@@ -265,7 +300,24 @@ function RcloneConfigCard() {
     };
   }, [api]);
 
+  const isEditorDirty = editorContent !== savedContent;
+  const editorLines = useMemo(
+    () => (editorContent ? editorContent.split("\n") : [""]),
+    [editorContent]
+  );
+
   if (!activeInstance) return null;
+
+  const syncContentAfterSave = async () => {
+    if (!api) return;
+    try {
+      const contentData = await api.getConfigContent();
+      setSavedContent(contentData.content || "");
+      setEditorContent(contentData.content || "");
+    } catch {
+      // Non-fatal
+    }
+  };
 
   const handleSaveUrl = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -275,6 +327,7 @@ function RcloneConfigCard() {
     try {
       const res = await api.saveConfigFromUrl(urlInput.trim());
       setConfig(res);
+      await syncContentAfterSave();
       qc.invalidateQueries({ queryKey: ["rclone-config"] });
       qc.invalidateQueries({ queryKey: ["rclone-files"] });
       setStatusMessage({
@@ -305,6 +358,7 @@ function RcloneConfigCard() {
     try {
       const res = await api.uploadConfigFile(selectedFile);
       setConfig(res);
+      await syncContentAfterSave();
       qc.invalidateQueries({ queryKey: ["rclone-config"] });
       qc.invalidateQueries({ queryKey: ["rclone-files"] });
       setStatusMessage({
@@ -328,6 +382,42 @@ function RcloneConfigCard() {
     }
   };
 
+  const handleSaveEditorContent = async () => {
+    if (!api || !editorContent.trim()) return;
+    setIsSavingEditor(true);
+    setStatusMessage(null);
+    try {
+      const res = await api.saveConfigContent(editorContent);
+      setConfig(res);
+      setSavedContent(editorContent);
+      qc.invalidateQueries({ queryKey: ["rclone-config"] });
+      qc.invalidateQueries({ queryKey: ["rclone-files"] });
+      setStatusMessage({
+        type: "success",
+        text:
+          res.message ||
+          `Konfigurasi rclone.conf berhasil diperbarui (${res.remotes.length} remote).`,
+      });
+    } catch (err: any) {
+      setStatusMessage({
+        type: "error",
+        text:
+          err.response?.data?.detail ||
+          err.message ||
+          "Gagal memperbarui konfigurasi rclone.conf.",
+      });
+    } finally {
+      setIsSavingEditor(false);
+    }
+  };
+
+  const handleCopyEditorConfig = async () => {
+    if (!editorContent) return;
+    await navigator.clipboard.writeText(editorContent);
+    setCopiedConfig(true);
+    setTimeout(() => setCopiedConfig(false), 1800);
+  };
+
   const handleDelete = async () => {
     if (!api) return;
     if (
@@ -341,6 +431,8 @@ function RcloneConfigCard() {
     try {
       const res = await api.deleteConfig();
       setConfig(res);
+      setSavedContent("");
+      setEditorContent("");
       qc.invalidateQueries({ queryKey: ["rclone-config"] });
       qc.invalidateQueries({ queryKey: ["rclone-files"] });
       setStatusMessage({
@@ -364,35 +456,29 @@ function RcloneConfigCard() {
     <div className="glass rounded-xl p-5 space-y-4">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-glass-border">
-        <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex items-center gap-2 min-w-0">
           <FolderSync className="w-5 h-5 text-accent flex-shrink-0" />
           <h2 className="text-base sm:text-lg font-semibold text-text-primary">
             Rclone Configuration
           </h2>
-          {config?.configured ? (
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-              <CheckCircle2 className="w-3 h-3" />
-              Active ({config.remotes.length} Remotes)
-            </span>
-          ) : (
+          <button
+            type="button"
+            onClick={() => loadConfig()}
+            className="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-glass-hover text-text-secondary hover:text-text-primary transition-colors flex-shrink-0"
+            aria-label="Refresh rclone config"
+            title="Refresh rclone config"
+          >
+            <RefreshCw
+              className={`w-4 h-4 ${isFetching ? "animate-spin" : ""}`}
+            />
+          </button>
+          {!config?.configured && (
             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-surface-elevated text-text-muted border border-glass-border">
               <AlertCircle className="w-3 h-3" />
               Not Configured
             </span>
           )}
         </div>
-
-        <button
-          type="button"
-          onClick={() => loadConfig()}
-          className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-glass-hover text-text-secondary hover:text-text-primary transition-colors"
-          aria-label="Refresh rclone config"
-          title="Refresh rclone config"
-        >
-          <RefreshCw
-            className={`w-4 h-4 ${isFetching ? "animate-spin" : ""}`}
-          />
-        </button>
       </div>
 
       {/* Status or Alert Message */}
@@ -482,6 +568,94 @@ function RcloneConfigCard() {
               File rclone.conf terpasang tetapi belum ada remote yang didefinisikan.
             </p>
           )}
+
+          {/* Code Editor Preview & Inline Edit for rclone.conf */}
+          <div className="pt-2 space-y-2">
+            <div className="rounded-xl border border-glass-border bg-[#0b0f19] overflow-hidden shadow-inner">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-surface-elevated/90 border-b border-glass-border">
+                <div className="flex items-center gap-2 text-xs">
+                  <Code2 className="w-3.5 h-3.5 text-accent" />
+                  <span className="font-mono font-semibold text-text-primary">
+                    rclone.conf
+                  </span>
+                  <span className="text-[11px] text-text-muted font-mono">
+                    {editorLines.length} lines
+                  </span>
+                  {isEditorDirty && (
+                    <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-500/15 text-amber-300 border border-amber-500/25">
+                      Unsaved
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleCopyEditorConfig}
+                    disabled={!editorContent}
+                    className="inline-flex items-center gap-1 h-7 px-2 rounded-lg bg-surface-elevated border border-glass-border hover:bg-glass-hover text-[11px] text-text-secondary hover:text-text-primary transition-colors disabled:opacity-40"
+                    title="Copy rclone.conf"
+                  >
+                    {copiedConfig ? (
+                      <Check className="w-3 h-3 text-emerald-400" />
+                    ) : (
+                      <Copy className="w-3 h-3" />
+                    )}
+                    <span>{copiedConfig ? "Copied" : "Copy"}</span>
+                  </button>
+
+                  {isEditorDirty && (
+                    <button
+                      type="button"
+                      onClick={() => setEditorContent(savedContent)}
+                      disabled={isSavingEditor}
+                      className="inline-flex items-center gap-1 h-7 px-2 rounded-lg bg-surface-elevated border border-glass-border hover:bg-glass-hover text-[11px] text-text-secondary hover:text-text-primary transition-colors"
+                      title="Reset changes"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Reset</span>
+                    </button>
+                  )}
+
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    onClick={handleSaveEditorContent}
+                    disabled={!isEditorDirty || isSavingEditor || !editorContent.trim()}
+                    icon={
+                      isSavingEditor ? (
+                        <RefreshCw className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Save className="w-3 h-3" />
+                      )
+                    }
+                  >
+                    {isSavingEditor ? "Menyimpan..." : "Simpan"}
+                  </Button>
+                </div>
+              </div>
+
+              <div className="flex max-h-72 overflow-y-auto font-mono text-xs leading-5">
+                <div
+                  aria-hidden="true"
+                  className="select-none py-3 px-2.5 text-right text-text-muted/50 bg-[#080b13] border-r border-glass-border/60 min-w-[2.5rem]"
+                >
+                  {editorLines.map((_, idx) => (
+                    <div key={idx}>{idx + 1}</div>
+                  ))}
+                </div>
+                <textarea
+                  value={editorContent}
+                  onChange={(e) => setEditorContent(e.target.value)}
+                  spellCheck={false}
+                  rows={Math.min(16, Math.max(6, editorLines.length))}
+                  aria-label="rclone.conf code editor"
+                  className="w-full flex-1 py-3 px-3 bg-transparent text-slate-200 focus:outline-none resize-y whitespace-pre overflow-x-auto leading-5"
+                />
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
@@ -526,18 +700,13 @@ function RcloneConfigCard() {
         {/* Tab 1: URL Method */}
         {activeTab === "url" && (
           <form onSubmit={handleSaveUrl} className="space-y-3 pt-1">
-            <div className="space-y-1.5">
-              <Input
-                label="Raw GitHub / Gist URL"
-                placeholder="https://gist.githubusercontent.com/.../raw/rclone.conf"
-                value={urlInput}
-                onChange={(e) => setUrlInput(e.target.value)}
-                icon={<Link className="w-4 h-4" />}
-              />
-              <p className="text-[11px] text-text-muted leading-relaxed">
-                Mendukung tautan GitHub Raw, Gist Raw, atau link gist/github biasa (akan otomatis dikonversi ke raw URL).
-              </p>
-            </div>
+            <Input
+              label="Raw GitHub / Gist URL"
+              placeholder="https://gist.githubusercontent.com/.../raw/rclone.conf"
+              value={urlInput}
+              onChange={(e) => setUrlInput(e.target.value)}
+              icon={<Link className="w-4 h-4" />}
+            />
 
             <div className="flex justify-end">
               <Button

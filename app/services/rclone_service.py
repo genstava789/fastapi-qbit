@@ -252,6 +252,26 @@ class RcloneService:
         """Saves uploaded rclone.conf content directly."""
         return self._save_content(content)
 
+    def get_config_content(self) -> Dict[str, Any]:
+        """Reads and returns the active rclone.conf raw text content."""
+        status = self.get_config_status()
+        if not status.file_path or not os.path.isfile(status.file_path) or status.file_size == 0:
+            return {
+                "configured": False,
+                "content": "",
+                "file_path": status.file_path,
+                "file_size": 0,
+            }
+        with self._lock:
+            with open(status.file_path, "r", encoding="utf-8", errors="replace") as f:
+                content = f.read()
+        return {
+            "configured": status.configured,
+            "content": content,
+            "file_path": status.file_path,
+            "file_size": status.file_size,
+        }
+
     def delete_config(self) -> RcloneConfigResponse:
         """Deletes or empties rclone.conf."""
         path = self.get_config_path()
