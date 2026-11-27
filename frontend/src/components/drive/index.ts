@@ -7,5 +7,6 @@ export { UploadToRcloneModal } from "./UploadToRcloneModal";
 export { BatchUploadToRcloneModal } from "./BatchUploadToRcloneModal";
 export { CopyToLocalServerModal } from "./CopyToLocalServerModal";
 export { ActiveDriveDownloads } from "./ActiveDriveDownloads";
+export { DriveVideoPlayer } from "./DriveVideoPlayer";
 
 

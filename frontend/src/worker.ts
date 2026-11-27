@@ -28,6 +28,36 @@ interface TokenCache {
 // In-memory token cache in the Cloudflare Worker isolate
 let cachedToken: TokenCache | null = null;
 
+const EXTENSION_MIME_MAP: Record<string, string> = {
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  mkv: "video/x-matroska",
+  webm: "video/webm",
+  mov: "video/quicktime",
+  avi: "video/x-msvideo",
+  flv: "video/x-flv",
+  ts: "video/mp2t",
+  m2ts: "video/mp2t",
+  ogv: "video/ogg",
+  "3gp": "video/3gpp",
+  wmv: "video/x-ms-wmv",
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  aac: "audio/aac",
+  flac: "audio/flac",
+  ogg: "audio/ogg",
+  opus: "audio/opus",
+  wav: "audio/wav",
+};
+
+function inferStreamMimeType(fileName: string, reportedMime?: string | null): string {
+  if (reportedMime && reportedMime !== "application/octet-stream") {
+    return reportedMime;
+  }
+  const ext = fileName.split(".").pop()?.toLowerCase() || "";
+  return EXTENSION_MIME_MAP[ext] || reportedMime || "application/octet-stream";
+}
+
 // Supported Google Workspace export formats
 const GDOC_EXPORT_FORMATS: Record<string, { mime: string; ext: string }> = {
   "application/vnd.google-apps.document": { mime: "application/pdf", ext: "pdf" },
@@ -160,7 +190,7 @@ async function streamGoogleDriveFile(
     }
 
     const fileName = explicitFileName || meta?.name || `file_${fileId}`;
-    const mimeType = meta?.mimeType || "application/octet-stream";
+    const mimeType = inferStreamMimeType(fileName, meta?.mimeType);
 
     // Fast-path for HEAD requests (probing size/name by download managers or curl -I)
     if (request.method === "HEAD") {

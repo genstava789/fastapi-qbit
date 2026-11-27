@@ -10,6 +10,7 @@ import { buildEdgeDownloadUrl, downloadDriveFile } from "@/api/gdriveDirect";
 import { formatBytes, formatCompactDate } from "@/lib/utils";
 import { UI_STRINGS } from "@/lib/strings";
 import { Skeleton, Badge } from "@/components/ui";
+import { DriveVideoPlayer } from "@/components/drive";
 import { useAppStore } from "@/stores/appStore";
 import type { DriveBreadcrumb } from "@/types";
 import {
@@ -47,13 +48,13 @@ function getFileCategory(
 
   if (
     mimeType.startsWith("video/") ||
-    ["mp4", "mkv", "webm", "mov", "avi", "m4v", "flv"].includes(ext)
+    ["mp4", "mkv", "webm", "mov", "avi", "m4v", "flv", "ts", "m2ts", "ogv", "3gp", "wmv"].includes(ext)
   ) {
     return "video";
   }
   if (
     mimeType.startsWith("audio/") ||
-    ["mp3", "wav", "ogg", "flac", "m4a", "aac", "opus"].includes(ext)
+    ["mp3", "wav", "ogg", "flac", "m4a", "aac", "opus", "wma"].includes(ext)
   ) {
     return "audio";
   }
@@ -172,6 +173,7 @@ export function FilePreviewPage() {
 
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedDownloadUrl, setCopiedDownloadUrl] = useState(false);
+  const [copiedStreamUrl, setCopiedStreamUrl] = useState(false);
   const [copiedFileId, setCopiedFileId] = useState(false);
   const [imageError, setImageError] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
@@ -192,9 +194,8 @@ export function FilePreviewPage() {
       ? new URL(proxyDownloadUrl, window.location.origin).href
       : proxyDownloadUrl;
 
-  const handleDirectDownload = async (e: React.MouseEvent<HTMLAnchorElement>) => {
+  const handleTriggerDownload = async () => {
     if (!fileId) return;
-    e.preventDefault();
     try {
       toast.loading(`Mempersiapkan download ${displayName}...`, { id: `preview-dl-${fileId}` });
       const mode = await downloadDriveFile(
@@ -218,10 +219,20 @@ export function FilePreviewPage() {
     }
   };
 
+  const handleDirectDownload = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (!fileId) return;
+    e.preventDefault();
+    void handleTriggerDownload();
+  };
+
   // Inline stream for video/audio players via Cloudflare Edge
   const streamUrl = fileId
     ? `/file/${fileId}/${encodeURIComponent(displayName)}?inline=true${tokenParam}`
     : proxyDownloadUrl;
+  const fullStreamUrl =
+    typeof window !== "undefined"
+      ? new URL(streamUrl, window.location.origin).href
+      : streamUrl;
 
   const previewPageUrl = fileId
     ? `${window.location.origin}/file/${fileId}/${encodeURIComponent(displayName)}`
@@ -239,6 +250,13 @@ export function FilePreviewPage() {
     setCopiedDownloadUrl(true);
     toast.success(S.directDownloadUrlCopied);
     setTimeout(() => setCopiedDownloadUrl(false), 2000);
+  };
+
+  const handleCopyStreamUrl = () => {
+    navigator.clipboard.writeText(fullStreamUrl);
+    setCopiedStreamUrl(true);
+    toast.success("Stream URL disalin (siap untuk VLC / MPV)");
+    setTimeout(() => setCopiedStreamUrl(false), 2000);
   };
 
   const handleCopyFileId = () => {
@@ -394,17 +412,15 @@ export function FilePreviewPage() {
       {/* ── Interactive Preview Canvas ── */}
       <div className="glass rounded-3xl border border-glass-border overflow-hidden bg-black/40 shadow-2xl p-2 sm:p-4">
         {category === "video" && (
-          <div className="w-full flex flex-col items-center justify-center">
-            <video
-              controls
-              playsInline
-              preload="metadata"
-              src={streamUrl}
-              className="w-full max-h-[65vh] rounded-2xl bg-black object-contain shadow-xl"
-            >
-              {S.videoNotSupported}
-            </video>
-          </div>
+          <DriveVideoPlayer
+            src={streamUrl}
+            title={displayName}
+            fileName={displayName}
+            mimeType={file.mimeType}
+            onDownload={handleTriggerDownload}
+            onCopyStreamUrl={handleCopyStreamUrl}
+            copiedStreamUrl={copiedStreamUrl}
+          />
         )}
 
         {category === "audio" && (
