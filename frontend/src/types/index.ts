@@ -186,6 +186,35 @@ export interface NetworkDiagnostics {
   isp?: string;
 }
 
+export interface QbitNetworkStatus {
+  connection_status: string;
+  dht_nodes: number;
+  last_external_address_v4?: string | null;
+  listen_port: number;
+  announce_port: number;
+  announce_ip: string;
+  random_port: boolean;
+  upnp: boolean;
+  max_connec: number;
+  max_connec_per_torrent: number;
+  max_uploads: number;
+  max_uploads_per_torrent: number;
+  connection_speed: number;
+}
+
+export interface QbitNetworkSettingsUpdate {
+  listen_port?: number;
+  announce_port?: number;
+  announce_ip?: string;
+  random_port?: boolean;
+  upnp?: boolean;
+  max_connec?: number;
+  max_connec_per_torrent?: number;
+  max_uploads?: number;
+  max_uploads_per_torrent?: number;
+  connection_speed?: number;
+}
+
 export interface FileItem {
   name: string;
   path: string;

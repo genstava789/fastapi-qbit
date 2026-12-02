@@ -182,3 +182,32 @@ class RenameFileResponse(BaseModel):
     message: str
     old_path: str
     new_path: str
+
+
+class QbitNetworkStatusResponse(BaseModel):
+    connection_status: str = "unknown"
+    dht_nodes: int = 0
+    last_external_address_v4: Optional[str] = None
+    listen_port: int = 51007
+    announce_port: int = 0
+    announce_ip: str = ""
+    random_port: bool = False
+    upnp: bool = False
+    max_connec: int = 500
+    max_connec_per_torrent: int = 100
+    max_uploads: int = 20
+    max_uploads_per_torrent: int = 4
+    connection_speed: int = 30
+
+
+class QbitNetworkSettingsRequest(BaseModel):
+    listen_port: Optional[int] = Field(default=None, ge=1024, le=65535)
+    announce_port: Optional[int] = Field(default=None, ge=0, le=65535)
+    announce_ip: Optional[str] = Field(default=None, max_length=255)
+    random_port: Optional[bool] = None
+    upnp: Optional[bool] = None
+    max_connec: Optional[int] = Field(default=None, ge=10, le=10000)
+    max_connec_per_torrent: Optional[int] = Field(default=None, ge=5, le=2000)
+    max_uploads: Optional[int] = Field(default=None, ge=1, le=1000)
+    max_uploads_per_torrent: Optional[int] = Field(default=None, ge=1, le=500)
+    connection_speed: Optional[int] = Field(default=None, ge=1, le=500)

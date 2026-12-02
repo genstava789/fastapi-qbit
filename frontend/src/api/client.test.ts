@@ -188,6 +188,22 @@ describe("QbitApi client", () => {
       enable: true,
     });
   });
+
+  it("calls qbit-network get and update endpoints", async () => {
+    mockClient.get.mockResolvedValueOnce({
+      data: { connection_status: "connected", listen_port: 51007, announce_port: 40526 },
+    });
+    const net = await api.getQbitNetwork();
+    expect(mockClient.get).toHaveBeenCalledWith("/system/qbit-network");
+    expect(net.announce_port).toBe(40526);
+
+    mockClient.put.mockResolvedValueOnce({
+      data: { connection_status: "connected", listen_port: 51007, announce_port: 40526, max_connec: 1000 },
+    });
+    const updated = await api.updateQbitNetwork({ max_connec: 1000 });
+    expect(mockClient.put).toHaveBeenCalledWith("/system/qbit-network", { max_connec: 1000 });
+    expect(updated.max_connec).toBe(1000);
+  });
 });
 
 describe("DriveApi client", () => {

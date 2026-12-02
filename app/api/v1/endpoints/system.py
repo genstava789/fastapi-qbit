@@ -13,6 +13,8 @@ from app.core.config import settings
 from app.schemas.torrent import (
     LocalFileItem,
     LocalFilesResponse,
+    QbitNetworkSettingsRequest,
+    QbitNetworkStatusResponse,
     RenameFileRequest,
     RenameFileResponse,
     ServerFileItem,
@@ -440,5 +442,41 @@ def rename_local_file(payload: RenameFileRequest):
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to rename: {str(e)}",
+        ) from e
+
+
+@router.get(
+    "/qbit-network",
+    response_model=QbitNetworkStatusResponse,
+    summary="Get qBittorrent Peer & Port Status",
+    description="Retrieve qBittorrent peer connection status, listening/announced port, and connection limits.",
+)
+def get_qbit_network_status():
+    from app.services.qbit_service import qbit_service
+
+    try:
+        return qbit_service.get_network_status()
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to query qBittorrent network status: {str(e)}",
+        ) from e
+
+
+@router.put(
+    "/qbit-network",
+    response_model=QbitNetworkStatusResponse,
+    summary="Update qBittorrent Peer & Port Settings",
+    description="Update listening port, announced public port/IP, UPnP, and peer connection limits.",
+)
+def update_qbit_network_settings(payload: QbitNetworkSettingsRequest):
+    from app.services.qbit_service import qbit_service
+
+    try:
+        return qbit_service.update_network_settings(payload.model_dump(exclude_none=True))
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to update qBittorrent network settings: {str(e)}",
         ) from e
 

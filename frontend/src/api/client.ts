@@ -7,6 +7,8 @@ import type {
   RenameFileResponse,
   ServerPathsResponse,
   SystemStats,
+  QbitNetworkStatus,
+  QbitNetworkSettingsUpdate,
   TorrentActionResponse,
   TorrentItem,
   DriveBreadcrumb,
@@ -109,6 +111,16 @@ export class QbitApi {
 
   async getSystemStats(): Promise<SystemStats> {
     const { data } = await this.client.get<SystemStats>("/system/stats");
+    return data;
+  }
+
+  async getQbitNetwork(): Promise<QbitNetworkStatus> {
+    const { data } = await this.client.get<QbitNetworkStatus>("/system/qbit-network");
+    return data;
+  }
+
+  async updateQbitNetwork(payload: QbitNetworkSettingsUpdate): Promise<QbitNetworkStatus> {
+    const { data } = await this.client.put<QbitNetworkStatus>("/system/qbit-network", payload);
     return data;
   }
 

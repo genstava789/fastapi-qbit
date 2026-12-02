@@ -3,7 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { QbitApi } from "@/api/client";
 import { isTorrentAddSuccess, isTorrentsAddedMetadataSuccess } from "@/lib/utils";
 import { useAppStore } from "@/stores/appStore";
-import type { AddMagnetRequest } from "@/types";
+import type { AddMagnetRequest, QbitNetworkSettingsUpdate } from "@/types";
 import toast from "react-hot-toast";
 
 export function useActiveInstance() {
@@ -331,6 +331,35 @@ export function useSystemStats() {
     enabled: !!api,
     refetchInterval: 10000,
     retry: false,
+  });
+}
+
+export function useQbitNetwork() {
+  const api = useApi();
+  const instance = useActiveInstance();
+  return useQuery({
+    queryKey: ["qbit-network", instance?.id],
+    queryFn: () => api!.getQbitNetwork(),
+    enabled: !!api,
+    refetchInterval: 10000,
+    retry: false,
+  });
+}
+
+export function useUpdateQbitNetwork() {
+  const api = useApi();
+  const qc = useQueryClient();
+  const instance = useActiveInstance();
+  return useMutation({
+    mutationFn: (payload: QbitNetworkSettingsUpdate) => api!.updateQbitNetwork(payload),
+    onSuccess: (data) => {
+      toast.success("Pengaturan port & koneksi qBittorrent disimpan");
+      qc.setQueryData(["qbit-network", instance?.id], data);
+    },
+    onError: (err: any) => {
+      const msg = err?.response?.data?.detail || err?.message;
+      toast.error(`Gagal menyimpan pengaturan jaringan: ${msg}`);
+    },
   });
 }
 

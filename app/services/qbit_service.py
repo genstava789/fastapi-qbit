@@ -542,6 +542,48 @@ class QBitService:
             logger.warning(f"Failed to fetch transfer info: {e}")
             return {}
 
+    def get_network_status(self) -> Dict[str, Any]:
+        """Retrieves qBittorrent peer connectivity, port, and connection limit settings."""
+        def _fetch(client: qbittorrentapi.Client) -> Dict[str, Any]:
+            transfer = dict(client.transfer_info() or {})
+            prefs = dict(client.app_preferences() or {})
+            return {
+                "connection_status": str(transfer.get("connection_status") or "unknown"),
+                "dht_nodes": _extract_int_field(transfer, "dht_nodes"),
+                "last_external_address_v4": transfer.get("last_external_address_v4") or None,
+                "listen_port": _extract_int_field(prefs, "listen_port", default=51007),
+                "announce_port": _extract_int_field(prefs, "announce_port", default=0),
+                "announce_ip": str(prefs.get("announce_ip") or ""),
+                "random_port": bool(prefs.get("random_port", False)),
+                "upnp": bool(prefs.get("upnp", False)),
+                "max_connec": _extract_int_field(prefs, "max_connec", default=500),
+                "max_connec_per_torrent": _extract_int_field(prefs, "max_connec_per_torrent", default=100),
+                "max_uploads": _extract_int_field(prefs, "max_uploads", default=20),
+                "max_uploads_per_torrent": _extract_int_field(prefs, "max_uploads_per_torrent", default=4),
+                "connection_speed": _extract_int_field(prefs, "connection_speed", default=30),
+            }
+
+        return self._execute_with_retry(_fetch)
+
+    def update_network_settings(self, updates: Dict[str, Any]) -> Dict[str, Any]:
+        """Updates qBittorrent port and peer connection preferences and returns the refreshed state."""
+        allowed_keys = {
+            "listen_port",
+            "announce_port",
+            "announce_ip",
+            "random_port",
+            "upnp",
+            "max_connec",
+            "max_connec_per_torrent",
+            "max_uploads",
+            "max_uploads_per_torrent",
+            "connection_speed",
+        }
+        payload = {k: v for k, v in updates.items() if k in allowed_keys and v is not None}
+        if payload:
+            self._execute_with_retry(lambda client: client.app_set_preferences(payload))
+        return self.get_network_status()
+
 
 qbit_service = QBitService()
 

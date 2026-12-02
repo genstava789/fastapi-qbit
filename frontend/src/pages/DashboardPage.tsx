@@ -1,5 +1,5 @@
 import { useMemo, useEffect, useState } from "react";
-import { useTorrents, useHealth, useActiveInstance } from "@/hooks/useTorrents";
+import { useTorrents, useHealth, useActiveInstance, useQbitNetwork } from "@/hooks/useTorrents";
 import { formatBytes, formatSpeed } from "@/lib/utils";
 import { DashboardSkeleton } from "@/components/ui";
 import {
@@ -77,6 +77,7 @@ function StatCard({
 export function DashboardPage() {
   const { data: torrents, isLoading, isError, refetch } = useTorrents();
   const { data: health } = useHealth();
+  const { data: qbitNet } = useQbitNetwork();
   const instance = useActiveInstance();
   const [speedHistory, setSpeedHistory] = useState<
     { time: string; dl: number; ul: number }[]
@@ -382,6 +383,24 @@ export function DashboardPage() {
               {instance.url}
             </p>
           </div>
+          {qbitNet && (
+            <>
+              <div>
+                <p className="text-text-muted">Peer Port</p>
+                <p className="mt-1 font-mono font-medium text-text-primary">
+                  {qbitNet.announce_port > 0
+                    ? `${qbitNet.announce_port} → ${qbitNet.listen_port}`
+                    : qbitNet.listen_port}
+                </p>
+              </div>
+              <div>
+                <p className="text-text-muted">Peer Reachability</p>
+                <p className="mt-1 font-medium text-text-primary capitalize">
+                  {qbitNet.connection_status} ({qbitNet.dht_nodes} DHT)
+                </p>
+              </div>
+            </>
+          )}
         </div>
       </div>
     </div>

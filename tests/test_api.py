@@ -513,4 +513,47 @@ async def test_private_tracker_actions_and_invalid_torrent_upload(monkeypatch):
         assert "HTML" in r5.json()["detail"]
 
 
+@pytest.mark.anyio
+async def test_qbit_network_status_and_update(monkeypatch):
+    from app.services.qbit_service import qbit_service
+
+    state = {
+        "connection_status": "connected",
+        "dht_nodes": 320,
+        "last_external_address_v4": "185.209.179.229",
+        "listen_port": 51007,
+        "announce_port": 40526,
+        "announce_ip": "206.223.233.65",
+        "random_port": False,
+        "upnp": False,
+        "max_connec": 1000,
+        "max_connec_per_torrent": 200,
+        "max_uploads": 40,
+        "max_uploads_per_torrent": 10,
+        "connection_speed": 50,
+    }
+
+    monkeypatch.setattr(qbit_service, "get_network_status", lambda: dict(state))
+
+    def fake_update(updates):
+        state.update(updates)
+        return dict(state)
+
+    monkeypatch.setattr(qbit_service, "update_network_settings", fake_update)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        r_get = await client.get("/api/v1/system/qbit-network")
+        assert r_get.status_code == 200
+        assert r_get.json()["announce_port"] == 40526
+        assert r_get.json()["connection_status"] == "connected"
+
+        r_put = await client.put(
+            "/api/v1/system/qbit-network",
+            json={"max_connec": 1500, "announce_port": 40526},
+        )
+        assert r_put.status_code == 200
+        assert r_put.json()["max_connec"] == 1500
+
+
 

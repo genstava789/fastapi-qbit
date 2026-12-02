@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { Button, Badge } from "@/components/ui";
-import { useActiveInstance } from "@/hooks/useTorrents";
+import { Button, Badge, Input } from "@/components/ui";
+import { useActiveInstance, useQbitNetwork, useUpdateQbitNetwork } from "@/hooks/useTorrents";
 import {
   Wifi,
   Globe,
@@ -11,8 +11,10 @@ import {
   XCircle,
   Server,
   RefreshCw,
+  Network,
+  Save,
 } from "lucide-react";
-import type { NetworkDiagnostics } from "@/types";
+import type { NetworkDiagnostics, QbitNetworkSettingsUpdate } from "@/types";
 
 interface ConnectivityResult {
   name: string;
@@ -23,6 +25,9 @@ interface ConnectivityResult {
 
 export function NetworkPage() {
   const instance = useActiveInstance();
+  const { data: qbitNet, isLoading: qbitNetLoading, refetch: refetchQbitNet } = useQbitNetwork();
+  const updateQbitNet = useUpdateQbitNetwork();
+  const [netDraft, setNetDraft] = useState<QbitNetworkSettingsUpdate>({});
   const [diagnostics, setDiagnostics] = useState<NetworkDiagnostics | null>(null);
   const [loading, setLoading] = useState(false);
   const [ipLoading, setIpLoading] = useState(false);
@@ -310,6 +315,162 @@ export function NetworkPage() {
             </div>
           </div>
         </div>
+      </div>
+
+      {/* qBittorrent Peer Port & Connection Settings */}
+      <div className="glass rounded-xl p-5 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Network className="w-5 h-5 text-accent" />
+            <div>
+              <h3 className="font-semibold text-text-primary">
+                qBittorrent Peer Port &amp; Connectivity
+              </h3>
+              <p className="text-xs text-text-muted">
+                Port forward &amp; batas koneksi peer agar tracker dan peer eksternal dapat terhubung langsung
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            {qbitNet && (
+              <Badge
+                variant={
+                  qbitNet.connection_status === "connected"
+                    ? "success"
+                    : qbitNet.connection_status === "firewalled"
+                    ? "warning"
+                    : "danger"
+                }
+              >
+                {qbitNet.connection_status.toUpperCase()}
+              </Badge>
+            )}
+            <button
+              type="button"
+              onClick={() => refetchQbitNet()}
+              className="p-2 rounded-lg hover:bg-glass-hover text-text-secondary"
+              title="Refresh qBittorrent network status"
+            >
+              <RefreshCw className={`w-4 h-4 ${qbitNetLoading ? "animate-spin" : ""}`} />
+            </button>
+          </div>
+        </div>
+
+        {qbitNet ? (
+          <>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div className="p-3 rounded-xl bg-surface-elevated">
+                <p className="text-text-muted">Listen Port (VM)</p>
+                <p className="font-mono font-semibold text-text-primary mt-0.5">
+                  {qbitNet.listen_port}
+                </p>
+              </div>
+              <div className="p-3 rounded-xl bg-surface-elevated">
+                <p className="text-text-muted">Announced Public Port</p>
+                <p className="font-mono font-semibold text-accent mt-0.5">
+                  {qbitNet.announce_port > 0 ? qbitNet.announce_port : `${qbitNet.listen_port} (default)`}
+                </p>
+              </div>
+              <div className="p-3 rounded-xl bg-surface-elevated">
+                <p className="text-text-muted">Announced IP</p>
+                <p className="font-mono font-semibold text-text-primary mt-0.5 truncate">
+                  {qbitNet.announce_ip || qbitNet.last_external_address_v4 || "Auto"}
+                </p>
+              </div>
+              <div className="p-3 rounded-xl bg-surface-elevated">
+                <p className="text-text-muted">DHT Nodes</p>
+                <p className="font-mono font-semibold text-success mt-0.5">
+                  {qbitNet.dht_nodes}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-2">
+              <Input
+                label="Listen Port (Internal)"
+                type="number"
+                value={String(netDraft.listen_port ?? qbitNet.listen_port)}
+                onChange={(e) =>
+                  setNetDraft((d) => ({ ...d, listen_port: Number(e.target.value) || 0 }))
+                }
+              />
+              <Input
+                label="Announce Port (Public Forward)"
+                type="number"
+                value={String(netDraft.announce_port ?? qbitNet.announce_port)}
+                onChange={(e) =>
+                  setNetDraft((d) => ({ ...d, announce_port: Number(e.target.value) || 0 }))
+                }
+              />
+              <Input
+                label="Announce IP (Public)"
+                placeholder="206.223.233.65"
+                value={netDraft.announce_ip ?? qbitNet.announce_ip}
+                onChange={(e) =>
+                  setNetDraft((d) => ({ ...d, announce_ip: e.target.value }))
+                }
+              />
+              <Input
+                label="Max Global Connections"
+                type="number"
+                value={String(netDraft.max_connec ?? qbitNet.max_connec)}
+                onChange={(e) =>
+                  setNetDraft((d) => ({ ...d, max_connec: Number(e.target.value) || 0 }))
+                }
+              />
+              <Input
+                label="Max Connections / Torrent"
+                type="number"
+                value={String(netDraft.max_connec_per_torrent ?? qbitNet.max_connec_per_torrent)}
+                onChange={(e) =>
+                  setNetDraft((d) => ({
+                    ...d,
+                    max_connec_per_torrent: Number(e.target.value) || 0,
+                  }))
+                }
+              />
+              <Input
+                label="Max Global Upload Slots"
+                type="number"
+                value={String(netDraft.max_uploads ?? qbitNet.max_uploads)}
+                onChange={(e) =>
+                  setNetDraft((d) => ({ ...d, max_uploads: Number(e.target.value) || 0 }))
+                }
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-glass-border">
+              <label className="flex items-center gap-2 text-xs sm:text-sm text-text-secondary cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={netDraft.upnp ?? qbitNet.upnp}
+                  onChange={(e) => setNetDraft((d) => ({ ...d, upnp: e.target.checked }))}
+                  className="w-4 h-4 rounded accent-accent"
+                />
+                Enable UPnP / NAT-PMP port forwarding
+              </label>
+              <Button
+                variant="primary"
+                size="sm"
+                className="min-h-[40px]"
+                icon={<Save className="w-4 h-4" />}
+                loading={updateQbitNet.isPending}
+                disabled={Object.keys(netDraft).length === 0}
+                onClick={() =>
+                  updateQbitNet.mutate(netDraft, {
+                    onSuccess: () => setNetDraft({}),
+                  })
+                }
+              >
+                Save Port &amp; Connection Settings
+              </Button>
+            </div>
+          </>
+        ) : (
+          <p className="text-xs text-text-muted">
+            {qbitNetLoading ? "Loading qBittorrent network settings..." : "Connect an active backend to inspect qBittorrent port settings."}
+          </p>
+        )}
       </div>
     </div>
   );
