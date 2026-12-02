@@ -316,3 +316,32 @@ async def test_prowlarr_add_magnet_and_torrent_download(monkeypatch):
         assert outbound_headers[0][1] == {"X-Api-Key": "secret-key"}
         assert outbound_headers[1][1] == {}
 
+        # Private tracker returning HTML login page fails clearly when no magnet fallback
+        class HtmlMockAsyncClient(MockAsyncClient):
+            async def get(self, url, headers=None, params=None):
+                return httpx.Response(
+                    200,
+                    headers={"Content-Type": "text/html"},
+                    content=b"<!DOCTYPE html><html>Login required</html>",
+                    request=httpx.Request("GET", url),
+                )
+
+        monkeypatch.setattr(httpx, "AsyncClient", HtmlMockAsyncClient)
+        r4 = await client.post(
+            "/api/v1/prowlarr/add",
+            json={"download_url": "http://prowlarr.local:9696/1/download"},
+        )
+        assert r4.status_code == 502
+        assert "invalid .torrent" in r4.json()["detail"].lower()
+
+        # When both download_url (private .torrent) and magnet_url are given, falls back to magnet if download fails
+        r5 = await client.post(
+            "/api/v1/prowlarr/add",
+            json={
+                "download_url": "http://prowlarr.local:9696/1/download",
+                "magnet_url": "magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            },
+        )
+        assert r5.status_code == 201
+        assert r5.json()["data"]["mode"] == "magnet"
+

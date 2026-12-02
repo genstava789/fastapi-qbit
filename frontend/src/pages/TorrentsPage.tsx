@@ -1,8 +1,10 @@
 import {
   useTorrents,
+  useHealth,
   useActiveInstance,
   useBulkPauseTorrents,
   useBulkResumeTorrents,
+  useBulkReannounceTorrents,
 } from "@/hooks/useTorrents";
 import { useDriveAuthStatus } from "@/hooks/useDrive";
 import { useRcloneConfig } from "@/hooks/useRclone";
@@ -37,6 +39,8 @@ import {
   CheckSquare,
   ArrowUpDown,
   Check,
+  Radio,
+  AlertTriangle,
 } from "lucide-react";
 
 interface SortOption {
@@ -67,9 +71,11 @@ export function TorrentsPage() {
   const clearSelection = useAppStore((s) => s.clearSelection);
   const setDeleteConfirmHashes = useAppStore((s) => s.setDeleteConfirmHashes);
   const { data: torrents, isLoading, error } = useTorrents();
+  const { data: health } = useHealth();
 
   const bulkPause = useBulkPauseTorrents();
   const bulkResume = useBulkResumeTorrents();
+  const bulkReannounce = useBulkReannounceTorrents();
 
   const { data: driveAuth } = useDriveAuthStatus();
   const { data: rcloneConfig } = useRcloneConfig();
@@ -204,6 +210,21 @@ export function TorrentsPage() {
         )}
       </div>
 
+      {/* Storage Read-Only / Unwritable Warning Banner */}
+      {health && health.storage_writable === false && (
+        <div className="rounded-xl p-3.5 bg-danger/15 border border-danger/40 flex items-start gap-3 text-xs sm:text-sm">
+          <AlertTriangle className="w-5 h-5 text-danger flex-shrink-0 mt-0.5" />
+          <div className="min-w-0 flex-1">
+            <p className="font-semibold text-danger">
+              Server Download Storage Is Not Writable
+            </p>
+            <p className="text-text-secondary mt-0.5 font-mono text-xs break-words">
+              {health.storage_error || "Download directory is read-only or lacks write permissions. New torrent downloads will enter Error state."}
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Compact Filter Toolbar */}
       <TorrentToolbar />
 
@@ -269,6 +290,21 @@ export function TorrentsPage() {
                   }
                 >
                   <span className="hidden xs:inline">Pause</span>
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="min-h-[38px] px-2.5 sm:px-3 text-xs"
+                  icon={<Radio className="w-4 h-4 text-accent" />}
+                  loading={bulkReannounce.isPending}
+                  onClick={() =>
+                    bulkReannounce.mutate(selectedArray, {
+                      onSuccess: () => clearSelection(),
+                    })
+                  }
+                  title="Force tracker reannounce for selected torrents"
+                >
+                  <span className="hidden xs:inline">Reannounce</span>
                 </Button>
                 <Button
                   variant="danger"

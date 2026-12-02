@@ -829,7 +829,22 @@ class GDriveService:
             except OSError:
                 pass
         os.rename(part_path, target_path)
+        self._ensure_qbit_accessible(target_path)
         return downloaded_in_file
+
+    @staticmethod
+    def _ensure_qbit_accessible(path: str) -> None:
+        """Ensure downloaded files/dirs are accessible to qBittorrent (PUID=1000)."""
+        if os.name != "posix":
+            return
+        try:
+            uid = int(os.getenv("QBIT_PUID", "1000"))
+            gid = int(os.getenv("QBIT_PGID", "1000"))
+            if hasattr(os, "geteuid") and os.geteuid() == 0:
+                os.chown(path, uid, gid)
+            os.chmod(path, 0o775 if os.path.isdir(path) else 0o664)
+        except OSError:
+            pass
 
     def _download_directory_recursive(
         self,
@@ -842,6 +857,7 @@ class GDriveService:
         """Recursively scan and download a Google Drive folder hierarchy to local disk."""
         local_folder = os.path.join(parent_dir, folder_name)
         os.makedirs(local_folder, exist_ok=True)
+        self._ensure_qbit_accessible(local_folder)
 
         def scan_items(fid: str) -> List[Dict[str, Any]]:
             items: List[Dict[str, Any]] = []
@@ -872,6 +888,7 @@ class GDriveService:
                 if c_mime == "application/vnd.google-apps.folder":
                     sub_dir = os.path.join(current_dir, c_name)
                     os.makedirs(sub_dir, exist_ok=True)
+                    self._ensure_qbit_accessible(sub_dir)
                     download_contents(c_id, sub_dir)
                 else:
                     c_path = os.path.join(current_dir, c_name)

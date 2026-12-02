@@ -79,6 +79,7 @@ export class QbitApi {
       save_path?: string;
       category?: string;
       is_paused?: boolean;
+      tags?: string;
       skip_checking?: boolean;
       auto_tmm?: boolean;
     }
@@ -89,6 +90,7 @@ export class QbitApi {
     if (options?.category) formData.append("category", options.category);
     if (options?.is_paused !== undefined)
       formData.append("is_paused", String(options.is_paused));
+    if (options?.tags) formData.append("tags", options.tags);
     if (options?.skip_checking !== undefined)
       formData.append("skip_checking", String(options.skip_checking));
     if (options?.auto_tmm !== undefined)
@@ -191,6 +193,36 @@ export class QbitApi {
     const { data } = await this.client.post<TorrentActionResponse>(
       "/torrents/bulk-resume",
       { hashes }
+    );
+    return data;
+  }
+
+  async reannounceTorrent(hash: string): Promise<TorrentActionResponse> {
+    const { data } = await this.client.post<TorrentActionResponse>(
+      `/torrents/${hash}/reannounce`
+    );
+    return data;
+  }
+
+  async bulkReannounceTorrents(hashes: string[]): Promise<TorrentActionResponse> {
+    const { data } = await this.client.post<TorrentActionResponse>(
+      "/torrents/bulk-reannounce",
+      { hashes }
+    );
+    return data;
+  }
+
+  async recheckTorrent(hash: string): Promise<TorrentActionResponse> {
+    const { data } = await this.client.post<TorrentActionResponse>(
+      `/torrents/${hash}/recheck`
+    );
+    return data;
+  }
+
+  async setForceStart(hash: string, enable: boolean): Promise<TorrentActionResponse> {
+    const { data } = await this.client.post<TorrentActionResponse>(
+      `/torrents/${hash}/force-start`,
+      { enable }
     );
     return data;
   }

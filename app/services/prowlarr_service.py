@@ -9,7 +9,7 @@ import httpx
 
 from app.core.config import settings
 from app.schemas.prowlarr import ProwlarrSearchResult, validate_http_url
-from app.services.qbit_service import qbit_service
+from app.services.qbit_service import qbit_service, validate_torrent_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -289,32 +289,15 @@ class ProwlarrService:
             if isinstance(item, dict)
         ]
 
-    async def grab_to_qbit(
+    async def _download_torrent_from_url(
         self,
-        magnet_url: Optional[str] = None,
-        download_url: Optional[str] = None,
+        target_url: str,
         save_path: Optional[str] = None,
         category: Optional[str] = None,
         is_paused: bool = False,
     ) -> Tuple[str, str]:
-        """Add a Prowlarr search result to qBittorrent via magnet URI or .torrent download."""
-        if magnet_url and magnet_url.strip().startswith("magnet:?"):
-            result = qbit_service.add_magnet(
-                magnet_url=magnet_url.strip(),
-                save_path=save_path,
-                category=category,
-                is_paused=is_paused,
-            )
-            return result, "magnet"
-
-        candidate_download = (
-            download_url
-            or (magnet_url if magnet_url and not magnet_url.strip().startswith("magnet:?") else None)
-        )
-        if not candidate_download or not candidate_download.strip():
-            raise ValueError("Either magnet_url or download_url is required.")
-
-        current_url = candidate_download.strip()
+        """Downloads .torrent bytes (or follows magnet redirect) from Prowlarr or tracker URL."""
+        current_url = target_url.strip()
         if current_url.startswith("magnet:?"):
             result = qbit_service.add_magnet(
                 magnet_url=current_url,
@@ -328,7 +311,7 @@ class ProwlarrService:
         try:
             async with httpx.AsyncClient(timeout=30.0, follow_redirects=False) as client:
                 response: Optional[httpx.Response] = None
-                for _ in range(5):
+                for _ in range(8):
                     headers: Dict[str, str] = {}
                     if base_url and api_key and _is_same_origin(base_url, current_url):
                         headers["X-Api-Key"] = api_key
@@ -360,6 +343,15 @@ class ProwlarrService:
                 f"Failed to retrieve torrent payload (HTTP {code}).", status_code=502
             )
 
+        try:
+            validate_torrent_bytes(response.content)
+        except ValueError as exc:
+            content_type = response.headers.get("content-type", "unknown")
+            raise ProwlarrUpstreamError(
+                f"Tracker/Prowlarr returned invalid .torrent data (content-type: {content_type}): {exc}",
+                status_code=502,
+            ) from exc
+
         result = qbit_service.add_torrent_file(
             torrent_file_bytes=response.content,
             save_path=save_path,
@@ -367,6 +359,60 @@ class ProwlarrService:
             is_paused=is_paused,
         )
         return result, "torrent_file"
+
+    async def grab_to_qbit(
+        self,
+        magnet_url: Optional[str] = None,
+        download_url: Optional[str] = None,
+        save_path: Optional[str] = None,
+        category: Optional[str] = None,
+        is_paused: bool = False,
+    ) -> Tuple[str, str]:
+        """Add a Prowlarr search result to qBittorrent, preferring .torrent download for private trackers."""
+        clean_magnet = magnet_url.strip() if magnet_url and magnet_url.strip() else None
+        clean_download = download_url.strip() if download_url and download_url.strip() else None
+
+        if not clean_magnet and not clean_download:
+            raise ValueError("Either magnet_url or download_url is required.")
+
+        # Prefer .torrent downloadUrl when available (essential for private trackers:
+        # carries private=1 flag, passkey, source tag, and full metadata without DHT/PeX).
+        http_download = (
+            clean_download
+            if clean_download and not clean_download.startswith("magnet:?")
+            else (clean_magnet if clean_magnet and not clean_magnet.startswith("magnet:?") else None)
+        )
+        magnet_candidate = (
+            clean_magnet
+            if clean_magnet and clean_magnet.startswith("magnet:?")
+            else (clean_download if clean_download and clean_download.startswith("magnet:?") else None)
+        )
+
+        if http_download:
+            try:
+                return await self._download_torrent_from_url(
+                    target_url=http_download,
+                    save_path=save_path,
+                    category=category,
+                    is_paused=is_paused,
+                )
+            except ProwlarrUpstreamError:
+                if not magnet_candidate:
+                    raise
+                logger.warning(
+                    "Torrent file download from Prowlarr failed; falling back to magnet URI."
+                )
+
+        if magnet_candidate:
+            result = qbit_service.add_magnet(
+                magnet_url=magnet_candidate,
+                save_path=save_path,
+                category=category,
+                is_paused=is_paused,
+            )
+            return result, "magnet"
+
+        raise ValueError("Either magnet_url or download_url is required.")
 
 
 prowlarr_service = ProwlarrService()

@@ -85,7 +85,8 @@ export function useAddMagnet() {
         toast.success("Magnet link berhasil ditambahkan!");
         qc.invalidateQueries({ queryKey: ["torrents", instance?.id] });
       } else {
-        toast.error(`Gagal menambahkan magnet: ${err.message || msg}`);
+        const detail = err?.response?.data?.detail || err?.response?.data?.message || err?.message || msg;
+        toast.error(`Gagal menambahkan magnet: ${detail}`);
       }
     },
   });
@@ -105,6 +106,7 @@ export function useAddTorrentFile() {
         save_path?: string;
         category?: string;
         is_paused?: boolean;
+        tags?: string;
         skip_checking?: boolean;
         auto_tmm?: boolean;
       };
@@ -127,7 +129,8 @@ export function useAddTorrentFile() {
         toast.success("File torrent berhasil ditambahkan!");
         qc.invalidateQueries({ queryKey: ["torrents", instance?.id] });
       } else {
-        toast.error(`Gagal mengunggah torrent: ${err.message || msg}`);
+        const detail = err?.response?.data?.detail || err?.response?.data?.message || err?.message || msg;
+        toast.error(`Gagal mengunggah torrent: ${detail}`);
       }
     },
   });
@@ -158,6 +161,81 @@ export function useResumeTorrent() {
       qc.invalidateQueries({ queryKey: ["torrents", instance?.id] });
     },
     onError: (err: Error) => toast.error(`Gagal melanjutkan: ${err.message}`),
+  });
+}
+
+export function useReannounceTorrent() {
+  const api = useApi();
+  const qc = useQueryClient();
+  const instance = useActiveInstance();
+  return useMutation({
+    mutationFn: (hash: string) => api!.reannounceTorrent(hash),
+    onSuccess: () => {
+      toast.success("Reannounce ke tracker dikirim");
+      qc.invalidateQueries({ queryKey: ["torrents", instance?.id] });
+      qc.invalidateQueries({ queryKey: ["torrent", instance?.id] });
+    },
+    onError: (err: any) => {
+      const msg = err?.response?.data?.detail || err?.message;
+      toast.error(`Gagal reannounce: ${msg}`);
+    },
+  });
+}
+
+export function useBulkReannounceTorrents() {
+  const api = useApi();
+  const qc = useQueryClient();
+  const instance = useActiveInstance();
+  return useMutation({
+    mutationFn: async (hashes: string[]) => {
+      if (!api || hashes.length === 0) return;
+      return api.bulkReannounceTorrents(hashes);
+    },
+    onSuccess: (_data, hashes) => {
+      toast.success(`Reannounce dikirim untuk ${hashes.length} torrent`);
+      qc.invalidateQueries({ queryKey: ["torrents", instance?.id] });
+    },
+    onError: (err: any) => {
+      const msg = err?.response?.data?.detail || err?.message;
+      toast.error(`Gagal reannounce massal: ${msg}`);
+    },
+  });
+}
+
+export function useRecheckTorrent() {
+  const api = useApi();
+  const qc = useQueryClient();
+  const instance = useActiveInstance();
+  return useMutation({
+    mutationFn: (hash: string) => api!.recheckTorrent(hash),
+    onSuccess: () => {
+      toast.success("Recheck integritas file dimulai");
+      qc.invalidateQueries({ queryKey: ["torrents", instance?.id] });
+      qc.invalidateQueries({ queryKey: ["torrent", instance?.id] });
+    },
+    onError: (err: any) => {
+      const msg = err?.response?.data?.detail || err?.message;
+      toast.error(`Gagal recheck: ${msg}`);
+    },
+  });
+}
+
+export function useForceStartTorrent() {
+  const api = useApi();
+  const qc = useQueryClient();
+  const instance = useActiveInstance();
+  return useMutation({
+    mutationFn: ({ hash, enable }: { hash: string; enable: boolean }) =>
+      api!.setForceStart(hash, enable),
+    onSuccess: (_data, { enable }) => {
+      toast.success(enable ? "Force Start diaktifkan" : "Force Start dimatikan");
+      qc.invalidateQueries({ queryKey: ["torrents", instance?.id] });
+      qc.invalidateQueries({ queryKey: ["torrent", instance?.id] });
+    },
+    onError: (err: any) => {
+      const msg = err?.response?.data?.detail || err?.message;
+      toast.error(`Gagal ubah Force Start: ${msg}`);
+    },
   });
 }
 

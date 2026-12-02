@@ -4,6 +4,9 @@ import {
   useTorrentDetail,
   usePauseTorrent,
   useResumeTorrent,
+  useReannounceTorrent,
+  useRecheckTorrent,
+  useForceStartTorrent,
   useApi,
 } from "@/hooks/useTorrents";
 import { useAppStore } from "@/stores/appStore";
@@ -29,6 +32,12 @@ import {
   Clock,
   Users,
   ArrowUpDown,
+  Lock,
+  Radio,
+  RefreshCw,
+  ShieldCheck,
+  AlertTriangle,
+  Zap,
 } from "lucide-react";
 
 interface TorrentDetailModalProps {
@@ -40,6 +49,9 @@ export function TorrentDetailModal({ hash, onClose }: TorrentDetailModalProps) {
   const { data: torrent, isLoading } = useTorrentDetail(hash);
   const pauseMutation = usePauseTorrent();
   const resumeMutation = useResumeTorrent();
+  const reannounceMutation = useReannounceTorrent();
+  const recheckMutation = useRecheckTorrent();
+  const forceStartMutation = useForceStartTorrent();
   const setDeleteConfirmHash = useAppStore((s) => s.setDeleteConfirmHash);
   const getTorrentRatio = useAppStore((s) => s.getTorrentRatio);
   const saveTorrentRatio = useAppStore((s) => s.saveTorrentRatio);
@@ -76,7 +88,7 @@ export function TorrentDetailModal({ hash, onClose }: TorrentDetailModalProps) {
             <h3 className="text-base font-semibold text-text-primary break-words">
               {torrent.name}
             </h3>
-            <div className="flex items-center gap-2 mt-2">
+            <div className="flex flex-wrap items-center gap-2 mt-2">
               <Badge
                 variant={
                   torrent.state.includes("paused")
@@ -91,15 +103,50 @@ export function TorrentDetailModal({ hash, onClose }: TorrentDetailModalProps) {
                     ? "warning"
                     : "info"
                 }
-                title={getTorrentStateTooltip(torrent.state, torrent.progress, torrent.upload_speed)}
+                title={getTorrentStateTooltip(
+                  torrent.state,
+                  torrent.progress,
+                  torrent.upload_speed,
+                  torrent.error_message
+                )}
               >
                 {getTorrentStateLabel(torrent.state, torrent.progress, torrent.upload_speed)}
               </Badge>
+              {torrent.is_private && (
+                <Badge variant="info" title="Private tracker (DHT, PeX, dan LSD dinonaktifkan otomatis)">
+                  <Lock className="w-3 h-3" />
+                  Private
+                </Badge>
+              )}
+              {torrent.force_start && (
+                <Badge variant="warning" title="Force Start aktif (mengabaikan batas antrean)">
+                  <Zap className="w-3 h-3" />
+                  Force Start
+                </Badge>
+              )}
+              {torrent.tracker_host && (
+                <span className="text-xs text-text-secondary font-mono truncate max-w-[220px]">
+                  {torrent.tracker_host}
+                </span>
+              )}
               <span className="text-xs text-text-muted font-mono">
                 Ratio: {ratio}
               </span>
             </div>
           </div>
+
+          {/* Error Diagnostics Banner */}
+          {torrent.error_message && (
+            <div className="p-3.5 rounded-xl bg-danger/10 border border-danger/30 flex items-start gap-2.5 text-xs">
+              <AlertTriangle className="w-4 h-4 text-danger flex-shrink-0 mt-0.5" />
+              <div className="min-w-0 flex-1">
+                <p className="font-semibold text-danger">Error Detail</p>
+                <p className="text-text-primary break-words mt-0.5 font-mono">
+                  {torrent.error_message}
+                </p>
+              </div>
+            </div>
+          )}
 
           {/* Progress */}
           <div className="p-4 rounded-xl bg-surface-elevated/60 border border-glass-border space-y-2">
@@ -208,6 +255,60 @@ export function TorrentDetailModal({ hash, onClose }: TorrentDetailModalProps) {
             </div>
           </div>
 
+          {/* Trackers */}
+          {torrent.trackers && torrent.trackers.length > 0 && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-text-secondary flex items-center gap-1.5">
+                  <Radio className="w-3.5 h-3.5 text-accent" />
+                  Trackers ({torrent.trackers.length})
+                </span>
+                {typeof torrent.reannounce_in === "number" && torrent.reannounce_in > 0 && (
+                  <span className="font-mono text-text-muted">
+                    Next announce: {formatEta(torrent.reannounce_in)}
+                  </span>
+                )}
+              </div>
+              <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                {torrent.trackers.map((tr, idx) => (
+                  <div
+                    key={`${tr.url}-${idx}`}
+                    className="p-2.5 rounded-lg bg-surface-elevated/40 border border-glass-border text-xs space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-text-primary truncate flex-1">
+                        {tr.host || tr.url}
+                      </span>
+                      <Badge
+                        variant={
+                          tr.status === 2
+                            ? "success"
+                            : tr.status === 4
+                            ? "danger"
+                            : tr.status === 3
+                            ? "info"
+                            : "default"
+                        }
+                      >
+                        {tr.status_label}
+                      </Badge>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-text-muted font-mono">
+                      <span>
+                        Seeds: {tr.num_seeds} · Peers: {tr.num_peers} · Leechs: {tr.num_leeches}
+                      </span>
+                      {tr.msg && (
+                        <span className={tr.status === 4 ? "text-danger break-all" : "text-text-secondary break-all"}>
+                          {tr.msg}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Actions */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-glass-border">
             <div className="flex flex-wrap items-center gap-2">
@@ -234,6 +335,44 @@ export function TorrentDetailModal({ hash, onClose }: TorrentDetailModalProps) {
                   Pause
                 </Button>
               )}
+              <Button
+                variant="secondary"
+                size="sm"
+                className="min-h-[44px] md:min-h-0"
+                icon={<Radio className="w-4 h-4 text-accent" />}
+                loading={reannounceMutation.isPending}
+                onClick={() => reannounceMutation.mutate(torrent.hash)}
+                title="Force tracker re-announce"
+              >
+                Reannounce
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                className="min-h-[44px] md:min-h-0"
+                icon={<RefreshCw className="w-4 h-4 text-info" />}
+                loading={recheckMutation.isPending}
+                onClick={() => recheckMutation.mutate(torrent.hash)}
+                title="Force local hash recheck"
+              >
+                Recheck
+              </Button>
+              <Button
+                variant={torrent.force_start ? "primary" : "secondary"}
+                size="sm"
+                className="min-h-[44px] md:min-h-0"
+                icon={<ShieldCheck className="w-4 h-4" />}
+                loading={forceStartMutation.isPending}
+                onClick={() =>
+                  forceStartMutation.mutate({
+                    hash: torrent.hash,
+                    enable: !torrent.force_start,
+                  })
+                }
+                title="Bypass queue limits (ideal for private tracker seeding)"
+              >
+                {torrent.force_start ? "Force: ON" : "Force Start"}
+              </Button>
               {api && (
                 <a
                   href={api.getExportUrl(torrent.hash)}

@@ -110,8 +110,12 @@ export function getTorrentStateLabel(
 export function getTorrentStateTooltip(
   state: string,
   progress?: number,
-  uploadSpeed?: number
+  uploadSpeed?: number,
+  errorMessage?: string | null
 ): string {
+  if (errorMessage) {
+    return errorMessage;
+  }
   switch (state) {
     case "stalledDL":
       return "Download tertunda (stalled): Belum ada seeder aktif atau koneksi ke peers terhambat.";

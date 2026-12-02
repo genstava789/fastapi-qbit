@@ -6,6 +6,7 @@ import {
   useAddMagnet,
   useAddTorrentFile,
   useServerPaths,
+  useSystemStats,
   useTorrents,
 } from "@/hooks/useTorrents";
 import { useDropzone } from "react-dropzone";
@@ -32,6 +33,7 @@ export function AddTorrentModal() {
   const addMagnet = useAddMagnet();
   const addFile = useAddTorrentFile();
   const { data: torrents } = useTorrents();
+  const { data: systemStats } = useSystemStats();
 
   const [tab, setTab] = useState<"magnet" | "file">("magnet");
   const [magnetUrl, setMagnetUrl] = useState("");
@@ -139,6 +141,7 @@ export function AddTorrentModal() {
             save_path: savePath || undefined,
             category: category || undefined,
             is_paused: isPaused,
+            tags: tags.trim() || undefined,
             skip_checking: skipCheckingValue,
             auto_tmm: autoTmmValue,
           },
@@ -308,7 +311,7 @@ export function AddTorrentModal() {
               </button>
             </div>
             <Input
-              placeholder="/home/boxd/Downloads/"
+              placeholder={systemStats?.default_save_path || "/downloads/"}
               value={savePath}
               onChange={(e) => setSavePath(e.target.value)}
               icon={<FolderOpen className="w-4 h-4" />}
@@ -421,14 +424,12 @@ export function AddTorrentModal() {
           </div>
         )}
 
-        {tab === "magnet" && (
-          <Input
-            label="Tags (comma separated)"
-            placeholder="tag1, tag2"
-            value={tags}
-            onChange={(e) => setTags(e.target.value)}
-          />
-        )}
+        <Input
+          label="Tags (comma separated)"
+          placeholder="tag1, tag2"
+          value={tags}
+          onChange={(e) => setTags(e.target.value)}
+        />
 
         <label className="flex items-center gap-3 min-h-[44px] text-sm text-text-secondary cursor-pointer">
           <input

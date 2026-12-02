@@ -42,6 +42,18 @@ class AddMagnetRequest(BaseModel):
         return trimmed
 
 
+class TorrentTrackerResponse(BaseModel):
+    url: str
+    host: Optional[str] = None
+    status: int = 0
+    status_label: str = "Disabled"
+    msg: str = ""
+    num_peers: int = 0
+    num_seeds: int = 0
+    num_leeches: int = 0
+    tier: int = 0
+
+
 class TorrentItemResponse(BaseModel):
     hash: str
     name: str
@@ -61,6 +73,18 @@ class TorrentItemResponse(BaseModel):
     num_leechs: Optional[int] = 0
     num_incomplete: Optional[int] = 0
     added_on: Optional[int] = 0
+    is_private: bool = False
+    tracker_host: Optional[str] = None
+    force_start: bool = False
+    reannounce_in: Optional[int] = None
+    error_message: Optional[str] = None
+    comment: Optional[str] = None
+    created_by: Optional[str] = None
+    trackers: Optional[List[TorrentTrackerResponse]] = None
+
+
+class ForceStartRequest(BaseModel):
+    enable: bool = Field(default=True, description="Enable or disable Force Start.")
 
 
 class TorrentActionResponse(BaseModel):
@@ -83,6 +107,8 @@ class HealthResponse(BaseModel):
     app_version: str
     qbittorrent_connected: bool
     qbittorrent_version: Optional[str] = None
+    storage_writable: bool = True
+    storage_error: Optional[str] = None
 
 
 class SystemStatsResponse(BaseModel):
@@ -103,6 +129,8 @@ class SystemStatsResponse(BaseModel):
     uptime_seconds: int
     public_ip: Optional[str] = None
     default_save_path: Optional[str] = None
+    disk_writable: bool = True
+    disk_error: Optional[str] = None
 
 
 class ServerPathItem(BaseModel):

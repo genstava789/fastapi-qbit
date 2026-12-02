@@ -168,6 +168,26 @@ describe("QbitApi client", () => {
       payload
     );
   });
+
+  it("calls reannounce, bulk-reannounce, recheck, and force-start endpoints", async () => {
+    mockClient.post.mockResolvedValue({ data: { success: true, message: "ok" } });
+
+    await api.reannounceTorrent("hash1");
+    expect(mockClient.post).toHaveBeenCalledWith("/torrents/hash1/reannounce");
+
+    await api.bulkReannounceTorrents(["hash1", "hash2"]);
+    expect(mockClient.post).toHaveBeenCalledWith("/torrents/bulk-reannounce", {
+      hashes: ["hash1", "hash2"],
+    });
+
+    await api.recheckTorrent("hash1");
+    expect(mockClient.post).toHaveBeenCalledWith("/torrents/hash1/recheck");
+
+    await api.setForceStart("hash1", true);
+    expect(mockClient.post).toHaveBeenCalledWith("/torrents/hash1/force-start", {
+      enable: true,
+    });
+  });
 });
 
 describe("DriveApi client", () => {

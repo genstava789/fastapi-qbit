@@ -407,4 +407,110 @@ async def test_bulk_pause_and_resume_torrents(monkeypatch):
         assert resumed[-1] == ["h1", "h2"]
 
 
+def test_sanitize_tracker_url_and_private_error_diagnostics(monkeypatch):
+    from app.services.qbit_service import qbit_service, sanitize_tracker_url, validate_torrent_bytes
+
+    assert (
+        sanitize_tracker_url("https://tracker.torrentleech.org/a/adc7ae95c16c00fb91a8bc278a5b0f71/announce")
+        == "https://tracker.torrentleech.org/a/***/announce"
+    )
+    assert (
+        sanitize_tracker_url("https://private.example/announce.php?passkey=0123456789abcdef0123456789abcdef&id=5")
+        == "https://private.example/announce.php?passkey=%2A%2A%2A&id=5"
+    )
+    assert sanitize_tracker_url("** [DHT] **") == "** [DHT] **"
+
+    with pytest.raises(ValueError, match="HTML"):
+        validate_torrent_bytes(b"<!DOCTYPE html><html><body>Login</body></html>")
+
+    raw_torrent = {
+        "hash": "3d3065075373948069d0a024f7c8ddd14597cc35",
+        "name": "Family.Guy.S02.1080p",
+        "state": "error",
+        "progress": 0.0,
+        "total_size": 10000,
+        "downloaded": 0,
+        "uploaded": 0,
+        "dlspeed": 0,
+        "upspeed": 0,
+        "eta": 8640000,
+        "save_path": "/downloads",
+        "private": True,
+        "tracker": "https://tracker.torrentleech.org/a/adc7ae95c16c00fb91a8bc278a5b0f71/announce",
+        "force_start": False,
+        "reannounce_in": 60,
+    }
+
+    class MockLog:
+        def main(self, last_known_id=-1):
+            return [
+                {
+                    "id": 261,
+                    "type": 4,
+                    "message": 'File error alert. Torrent: "Family.Guy.S02.1080p". File: "/downloads/f.mkv". Reason: "3d3065 file_open (/downloads/f.mkv) error: Read-only file system"',
+                }
+            ]
+
+    mock_client = type("MockClient", (), {
+        "torrents_info": lambda self, **kwargs: [dict(raw_torrent)],
+        "torrents_trackers": lambda self, torrent_hash: [
+            {"url": "** [DHT] **", "status": 0, "msg": "This torrent is private", "num_peers": 0, "num_seeds": 0, "num_leeches": 0, "tier": 0},
+            {"url": "https://tracker.torrentleech.org/a/adc7ae95c16c00fb91a8bc278a5b0f71/announce", "status": 2, "msg": "", "num_peers": 50, "num_seeds": 200, "num_leeches": 1, "tier": 0},
+        ],
+        "log": MockLog(),
+    })()
+    monkeypatch.setattr(qbit_service, "get_client", lambda: mock_client)
+
+    items = qbit_service.list_torrents()
+    assert len(items) == 1
+    assert items[0]["is_private"] is True
+    assert items[0]["tracker_host"] == "tracker.torrentleech.org"
+    assert "Read-only file system" in items[0]["error_message"]
+
+    detail = qbit_service.get_torrent("3d3065075373948069d0a024f7c8ddd14597cc35")
+    assert detail is not None
+    assert len(detail["trackers"]) == 1
+    assert detail["trackers"][0]["url"] == "https://tracker.torrentleech.org/a/***/announce"
+    assert detail["trackers"][0]["status_label"] == "Working"
+
+
+@pytest.mark.anyio
+async def test_private_tracker_actions_and_invalid_torrent_upload(monkeypatch):
+    from app.services.qbit_service import qbit_service
+
+    reannounced = []
+    rechecked = []
+    forced = []
+
+    monkeypatch.setattr(qbit_service, "reannounce_torrent", lambda h: reannounced.append(h))
+    monkeypatch.setattr(qbit_service, "recheck_torrent", lambda h: rechecked.append(h))
+    monkeypatch.setattr(qbit_service, "set_force_start", lambda h, enable=True: forced.append((h, enable)))
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        r1 = await client.post("/api/v1/torrents/abc123/reannounce")
+        assert r1.status_code == 200
+        assert reannounced[-1] == ["abc123"]
+
+        r2 = await client.post("/api/v1/torrents/abc123/recheck")
+        assert r2.status_code == 200
+        assert rechecked[-1] == ["abc123"]
+
+        r3 = await client.post("/api/v1/torrents/abc123/force-start", json={"enable": True})
+        assert r3.status_code == 200
+        assert forced[-1] == (["abc123"], True)
+
+        r4 = await client.post("/api/v1/torrents/bulk-reannounce", json={"hashes": ["h1", "h2"]})
+        assert r4.status_code == 200
+        assert reannounced[-1] == ["h1", "h2"]
+
+        # HTML payload disguised as .torrent must return clear 400
+        r5 = await client.post(
+            "/api/v1/torrents/add-file",
+            files={"file": ("private.TORRENT", b"<html><body>Please login</body></html>", "application/x-bittorrent")},
+        )
+        assert r5.status_code == 400
+        assert "HTML" in r5.json()["detail"]
+
+
 

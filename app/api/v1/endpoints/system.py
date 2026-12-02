@@ -2,9 +2,10 @@ import getpass
 import os
 import platform
 import socket
+import tempfile
 import time
 import shutil
-from typing import Optional
+from typing import Optional, Tuple
 import httpx
 import psutil
 from fastapi import APIRouter, HTTPException, Query, status
@@ -24,6 +25,19 @@ router = APIRouter()
 
 _ip_cache: dict[str, object] = {"ip": None, "fetched_at": 0.0}
 _IP_CACHE_TTL = 300.0
+
+
+def check_save_path_writable(path: Optional[str] = None) -> Tuple[bool, Optional[str]]:
+    """Checks whether the configured download directory exists and is writable."""
+    save_path = os.path.realpath(path or settings.DEFAULT_SAVE_PATH)
+    try:
+        os.makedirs(save_path, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=save_path, prefix=".write_check_", delete=True):
+            pass
+        return True, None
+    except OSError as exc:
+        err_msg = exc.strerror or str(exc)
+        return False, f"Storage path '{save_path}' is not writable: {err_msg}"
 
 
 def _detect_os_name() -> str:
@@ -87,6 +101,7 @@ async def get_system_stats():
 
     target_disk = save_path if os.path.exists(save_path) else os.path.abspath(os.sep)
     disk = psutil.disk_usage(target_disk)
+    disk_writable, disk_error = check_save_path_writable(save_path)
 
     uptime_seconds = max(0, int(time.time() - psutil.boot_time()))
     public_ip = await _get_public_ip()
@@ -109,6 +124,8 @@ async def get_system_stats():
         uptime_seconds=uptime_seconds,
         public_ip=public_ip,
         default_save_path=settings.DEFAULT_SAVE_PATH,
+        disk_writable=disk_writable,
+        disk_error=disk_error,
     )
 
 

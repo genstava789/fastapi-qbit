@@ -3,6 +3,7 @@ from typing import List, Optional
 from fastapi import APIRouter, File, Form, HTTPException, Query, Response, UploadFile, status
 from app.schemas.torrent import (
     AddMagnetRequest,
+    ForceStartRequest,
     TorrentActionResponse,
     TorrentItemResponse,
     BulkDeleteTorrentsRequest,
@@ -11,6 +12,26 @@ from app.schemas.torrent import (
 from app.services.qbit_service import is_add_torrent_success, qbit_service
 
 router = APIRouter()
+
+
+def _parse_hashes(torrent_hash: str) -> List[str]:
+    hashes = [h.strip() for h in re.split(r"[,|]", torrent_hash) if h.strip()]
+    if not hashes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No torrent hash provided.",
+        )
+    return hashes
+
+
+def _require_bulk_hashes(raw_hashes: List[str], detail: str = "No torrent hashes provided.") -> List[str]:
+    hashes = [h.strip() for h in raw_hashes if h.strip()]
+    if not hashes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=detail,
+        )
+    return hashes
 
 
 @router.post(
@@ -62,14 +83,16 @@ async def add_torrent_file(
     save_path: Optional[str] = Form(default=None, description="Custom save path on server"),
     category: Optional[str] = Form(default=None, description="Category name"),
     is_paused: bool = Form(default=False, description="Add torrent in paused state"),
+    tags: Optional[str] = Form(default=None, description="Optional comma-separated tags"),
     skip_checking: bool = Form(default=False, description="Skip hash checking for existing local files"),
     auto_tmm: Optional[bool] = Form(default=None, description="Automatic Torrent Management"),
 ):
-    if not file.filename or not file.filename.endswith(".torrent"):
+    if not file.filename or not file.filename.lower().endswith(".torrent"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Uploaded file must have a .torrent extension.",
         )
+    parsed_tags = [t.strip() for t in tags.split(",") if t.strip()] if tags else None
     try:
         content = await file.read()
         result = qbit_service.add_torrent_file(
@@ -77,6 +100,7 @@ async def add_torrent_file(
             save_path=save_path,
             category=category,
             is_paused=is_paused,
+            tags=parsed_tags,
             skip_checking=skip_checking,
             auto_tmm=auto_tmm,
         )
@@ -89,9 +113,14 @@ async def add_torrent_file(
         else:
             return TorrentActionResponse(
                 success=False,
-                message=f"Could not add torrent file (it may already exist: '{result}').",
+                message=f"Could not add torrent file (it may already exist or was rejected by qBittorrent: '{result}').",
                 data={"result": str(result)},
             )
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e),
+        )
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -157,12 +186,7 @@ def get_torrent(torrent_hash: str):
     description="Pause multiple active torrents in a single request.",
 )
 def bulk_pause_torrents(payload: BulkActionRequest):
-    hashes = [h.strip() for h in payload.hashes if h.strip()]
-    if not hashes:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No torrent hashes provided.",
-        )
+    hashes = _require_bulk_hashes(payload.hashes)
     try:
         qbit_service.pause_torrent(hashes)
         return TorrentActionResponse(
@@ -184,12 +208,7 @@ def bulk_pause_torrents(payload: BulkActionRequest):
     description="Resume multiple paused torrents in a single request.",
 )
 def bulk_resume_torrents(payload: BulkActionRequest):
-    hashes = [h.strip() for h in payload.hashes if h.strip()]
-    if not hashes:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No torrent hashes provided.",
-        )
+    hashes = _require_bulk_hashes(payload.hashes)
     try:
         qbit_service.resume_torrent(hashes)
         return TorrentActionResponse(
@@ -205,18 +224,35 @@ def bulk_resume_torrents(payload: BulkActionRequest):
 
 
 @router.post(
+    "/bulk-reannounce",
+    response_model=TorrentActionResponse,
+    summary="Bulk Reannounce Torrents",
+    description="Force immediate tracker re-announce for multiple torrents.",
+)
+def bulk_reannounce_torrents(payload: BulkActionRequest):
+    hashes = _require_bulk_hashes(payload.hashes)
+    try:
+        qbit_service.reannounce_torrent(hashes)
+        return TorrentActionResponse(
+            success=True,
+            message=f"{len(hashes)} torrent(s) re-announced to tracker(s).",
+            data={"hashes": hashes},
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to re-announce torrents: {str(e)}",
+        )
+
+
+@router.post(
     "/bulk-delete",
     response_model=TorrentActionResponse,
     summary="Bulk Delete Torrents",
     description="Remove multiple torrents from qBittorrent in a single atomic request.",
 )
 def bulk_delete_torrents(payload: BulkDeleteTorrentsRequest):
-    hashes = [h.strip() for h in payload.hashes if h.strip()]
-    if not hashes:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No torrent hashes provided for deletion.",
-        )
+    hashes = _require_bulk_hashes(payload.hashes, "No torrent hashes provided for deletion.")
     try:
         qbit_service.delete_torrent(hashes, delete_files=payload.delete_files)
         return TorrentActionResponse(
@@ -238,12 +274,7 @@ def bulk_delete_torrents(payload: BulkDeleteTorrentsRequest):
     description="Pause an active torrent download (accepts single or pipe/comma separated hashes).",
 )
 def pause_torrent(torrent_hash: str):
-    hashes = [h.strip() for h in re.split(r"[,|]", torrent_hash) if h.strip()]
-    if not hashes:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No torrent hash provided.",
-        )
+    hashes = _parse_hashes(torrent_hash)
     try:
         qbit_service.pause_torrent(hashes)
         return TorrentActionResponse(
@@ -265,12 +296,7 @@ def pause_torrent(torrent_hash: str):
     description="Resume a paused torrent (accepts single or pipe/comma separated hashes).",
 )
 def resume_torrent(torrent_hash: str):
-    hashes = [h.strip() for h in re.split(r"[,|]", torrent_hash) if h.strip()]
-    if not hashes:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No torrent hash provided.",
-        )
+    hashes = _parse_hashes(torrent_hash)
     try:
         qbit_service.resume_torrent(hashes)
         return TorrentActionResponse(
@@ -282,6 +308,73 @@ def resume_torrent(torrent_hash: str):
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to resume torrent: {str(e)}",
+        )
+
+
+@router.post(
+    "/{torrent_hash}/reannounce",
+    response_model=TorrentActionResponse,
+    summary="Force Reannounce Torrent",
+    description="Force immediate tracker re-announce for one or more torrents.",
+)
+def reannounce_torrent(torrent_hash: str):
+    hashes = _parse_hashes(torrent_hash)
+    try:
+        qbit_service.reannounce_torrent(hashes)
+        return TorrentActionResponse(
+            success=True,
+            message=f"{len(hashes)} torrent(s) re-announced to tracker(s).",
+            data={"hashes": hashes},
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to re-announce torrent: {str(e)}",
+        )
+
+
+@router.post(
+    "/{torrent_hash}/recheck",
+    response_model=TorrentActionResponse,
+    summary="Force Recheck Torrent",
+    description="Trigger local file hash verification for one or more torrents.",
+)
+def recheck_torrent(torrent_hash: str):
+    hashes = _parse_hashes(torrent_hash)
+    try:
+        qbit_service.recheck_torrent(hashes)
+        return TorrentActionResponse(
+            success=True,
+            message=f"Hash recheck started for {len(hashes)} torrent(s).",
+            data={"hashes": hashes},
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to recheck torrent: {str(e)}",
+        )
+
+
+@router.post(
+    "/{torrent_hash}/force-start",
+    response_model=TorrentActionResponse,
+    summary="Toggle Force Start",
+    description="Enable or disable Force Start to bypass queue limits (useful for private tracker seeding).",
+)
+def force_start_torrent(torrent_hash: str, payload: ForceStartRequest):
+    hashes = _parse_hashes(torrent_hash)
+    try:
+        qbit_service.set_force_start(hashes, enable=payload.enable)
+        action_label = "enabled" if payload.enable else "disabled"
+        return TorrentActionResponse(
+            success=True,
+            message=f"Force Start {action_label} for {len(hashes)} torrent(s).",
+            data={"hashes": hashes, "enable": payload.enable},
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to set force start: {str(e)}",
         )
 
 
@@ -298,12 +391,7 @@ def delete_torrent(
         description="If true, permanently delete downloaded files on disk.",
     ),
 ):
-    hashes = [h.strip() for h in re.split(r"[,|]", torrent_hash) if h.strip()]
-    if not hashes:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No torrent hash provided.",
-        )
+    hashes = _parse_hashes(torrent_hash)
     try:
         qbit_service.delete_torrent(hashes, delete_files=delete_files)
         return TorrentActionResponse(

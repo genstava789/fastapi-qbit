@@ -7,6 +7,18 @@ export interface Instance {
   color?: string;
 }
 
+export interface TorrentTracker {
+  url: string;
+  host?: string | null;
+  status: number;
+  status_label: string;
+  msg: string;
+  num_peers: number;
+  num_seeds: number;
+  num_leeches: number;
+  tier: number;
+}
+
 export interface TorrentItem {
   hash: string;
   name: string;
@@ -26,6 +38,14 @@ export interface TorrentItem {
   num_leechs?: number;
   num_incomplete?: number;
   added_on?: number;
+  is_private?: boolean;
+  tracker_host?: string | null;
+  force_start?: boolean;
+  reannounce_in?: number | null;
+  error_message?: string | null;
+  comment?: string | null;
+  created_by?: string | null;
+  trackers?: TorrentTracker[] | null;
 }
 
 export interface HealthStatus {
@@ -33,6 +53,8 @@ export interface HealthStatus {
   app_version: string;
   qbittorrent_connected: boolean;
   qbittorrent_version: string | null;
+  storage_writable?: boolean;
+  storage_error?: string | null;
 }
 
 export interface TorrentActionResponse {
@@ -69,6 +91,8 @@ export interface SystemStats {
   uptime_seconds: number;
   public_ip: string | null;
   default_save_path?: string;
+  disk_writable?: boolean;
+  disk_error?: string | null;
 }
 
 export interface ServerPathItem {

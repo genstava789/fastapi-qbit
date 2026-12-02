@@ -14,7 +14,14 @@ import {
   getTorrentDownloadPriorityTier,
 } from "@/lib/utils";
 import { useAppStore } from "@/stores/appStore";
-import { usePauseTorrent, useResumeTorrent, useApi } from "@/hooks/useTorrents";
+import {
+  usePauseTorrent,
+  useResumeTorrent,
+  useReannounceTorrent,
+  useRecheckTorrent,
+  useForceStartTorrent,
+  useApi,
+} from "@/hooks/useTorrents";
 import { ProgressBar, Badge } from "@/components/ui";
 import {
   Pause,
@@ -36,6 +43,11 @@ import {
   Users,
   Server,
   ExternalLink,
+  Lock,
+  Radio,
+  RefreshCw,
+  AlertTriangle,
+  Zap,
 } from "lucide-react";
 import type {
   TorrentItem,
@@ -218,10 +230,30 @@ function MobileTorrentCard({
           <div className="flex flex-wrap items-center gap-2 mt-2">
             <Badge
               variant={getBadgeVariant(torrent.state)}
-              title={getTorrentStateTooltip(torrent.state, torrent.progress, torrent.upload_speed)}
+              title={getTorrentStateTooltip(
+                torrent.state,
+                torrent.progress,
+                torrent.upload_speed,
+                torrent.error_message
+              )}
             >
               {getTorrentStateLabel(torrent.state, torrent.progress, torrent.upload_speed)}
             </Badge>
+            {torrent.is_private && (
+              <Badge
+                variant="info"
+                className="gap-1 text-[10px] py-0 px-1.5"
+                title="Private tracker (DHT/PeX/LSD off)"
+              >
+                <Lock className="w-2.5 h-2.5" />
+                <span>Private</span>
+              </Badge>
+            )}
+            {torrent.tracker_host && (
+              <span className="text-[11px] font-mono text-text-muted truncate max-w-[150px]">
+                {torrent.tracker_host}
+              </span>
+            )}
             <span className="text-xs font-mono font-semibold text-text-primary">
               {torrent.progress.toFixed(1)}%
             </span>
@@ -298,6 +330,13 @@ function MobileTorrentCard({
               </span>
             )}
           </div>
+
+          {torrent.error_message && (
+            <div className="mt-2 px-2.5 py-1.5 rounded-lg bg-danger/10 border border-danger/25 flex items-start gap-1.5 text-[11px] text-danger">
+              <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
+              <span className="break-words line-clamp-2 font-mono">{torrent.error_message}</span>
+            </div>
+          )}
         </div>
 
         {/* Quick Top Actions: Play/Pause and More */}
@@ -427,6 +466,9 @@ export function TorrentTable({
   const getTorrentRatio = useAppStore((s) => s.getTorrentRatio);
   const pauseMutation = usePauseTorrent();
   const resumeMutation = useResumeTorrent();
+  const reannounceMutation = useReannounceTorrent();
+  const recheckMutation = useRecheckTorrent();
+  const forceStartMutation = useForceStartTorrent();
   const api = useApi();
 
   const getRatio = useCallback(
@@ -956,15 +998,43 @@ export function TorrentTable({
                             </span>
                           )}
                         </div>
-                        <p className="text-xs text-text-muted font-mono truncate mt-0.5">
-                          {t.hash.substring(0, 12)}...
-                        </p>
+                        <div className="flex items-center gap-1.5 text-xs text-text-muted font-mono truncate mt-0.5">
+                          <span>{t.hash.substring(0, 12)}...</span>
+                          {t.is_private && (
+                            <span
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0 rounded bg-info/15 text-info border border-info/25 text-[10px]"
+                              title="Private tracker (DHT/PeX/LSD off)"
+                            >
+                              <Lock className="w-2.5 h-2.5" />
+                              Private
+                            </span>
+                          )}
+                          {t.tracker_host && (
+                            <span className="truncate text-text-secondary" title={t.tracker_host}>
+                              · {t.tracker_host}
+                            </span>
+                          )}
+                        </div>
+                        {t.error_message && (
+                          <p
+                            className="text-[11px] text-danger font-mono truncate mt-1 flex items-center gap-1"
+                            title={t.error_message}
+                          >
+                            <AlertTriangle className="w-3 h-3 flex-shrink-0" />
+                            <span className="truncate">{t.error_message}</span>
+                          </p>
+                        )}
                       </div>
                     </td>
                     <td className="px-4 py-3">
                       <Badge
                         variant={getBadgeVariant(t.state)}
-                        title={getTorrentStateTooltip(t.state, t.progress, t.upload_speed)}
+                        title={getTorrentStateTooltip(
+                          t.state,
+                          t.progress,
+                          t.upload_speed,
+                          t.error_message
+                        )}
                       >
                         {getTorrentStateLabel(t.state, t.progress, t.upload_speed)}
                       </Badge>
@@ -1207,6 +1277,45 @@ export function TorrentTable({
               >
                 <Pause className="w-4 h-4" /> Pause
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  reannounceMutation.mutate(contextMenu.hash);
+                  setContextMenu(null);
+                }}
+                className="flex items-center gap-2 w-full px-4 py-2 text-sm text-text-secondary hover:bg-glass-hover hover:text-text-primary transition-colors"
+              >
+                <Radio className="w-4 h-4 text-accent" /> Reannounce Tracker
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  recheckMutation.mutate(contextMenu.hash);
+                  setContextMenu(null);
+                }}
+                className="flex items-center gap-2 w-full px-4 py-2 text-sm text-text-secondary hover:bg-glass-hover hover:text-text-primary transition-colors"
+              >
+                <RefreshCw className="w-4 h-4 text-info" /> Recheck Files
+              </button>
+              {(() => {
+                const target = torrents.find((t) => t.hash === contextMenu.hash);
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      forceStartMutation.mutate({
+                        hash: contextMenu.hash,
+                        enable: !target?.force_start,
+                      });
+                      setContextMenu(null);
+                    }}
+                    className="flex items-center gap-2 w-full px-4 py-2 text-sm text-text-secondary hover:bg-glass-hover hover:text-text-primary transition-colors"
+                  >
+                    <Zap className="w-4 h-4 text-warning" />
+                    {target?.force_start ? "Disable Force Start" : "Force Start"}
+                  </button>
+                );
+              })()}
               {(() => {
                 const target = torrents.find((t) => t.hash === contextMenu.hash);
                 const driveInfo = target ? getDriveInfo(target) : null;
@@ -1411,6 +1520,45 @@ export function TorrentTable({
                 Pause Torrent
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => {
+                reannounceMutation.mutate(mobileSheetTorrent.hash);
+                setMobileSheetTorrent(null);
+              }}
+              className="flex items-center gap-3 w-full px-4 min-h-[48px] rounded-xl text-sm font-medium text-text-primary hover:bg-glass-hover"
+            >
+              <Radio className="w-5 h-5 text-accent" />
+              Reannounce to Tracker
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                recheckMutation.mutate(mobileSheetTorrent.hash);
+                setMobileSheetTorrent(null);
+              }}
+              className="flex items-center gap-3 w-full px-4 min-h-[48px] rounded-xl text-sm font-medium text-text-primary hover:bg-glass-hover"
+            >
+              <RefreshCw className="w-5 h-5 text-info" />
+              Recheck Local Files
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                forceStartMutation.mutate({
+                  hash: mobileSheetTorrent.hash,
+                  enable: !mobileSheetTorrent.force_start,
+                });
+                setMobileSheetTorrent(null);
+              }}
+              className="flex items-center gap-3 w-full px-4 min-h-[48px] rounded-xl text-sm font-medium text-text-primary hover:bg-glass-hover"
+            >
+              <Zap className="w-5 h-5 text-warning" />
+              {mobileSheetTorrent.force_start ? "Disable Force Start" : "Enable Force Start"}
+            </button>
 
             <button
               type="button"
