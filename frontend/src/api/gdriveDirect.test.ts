@@ -13,12 +13,21 @@ import {
   directTestConnection,
   buildEdgeDownloadUrl,
   downloadDriveFile,
+  clearRejectedGDriveTokens,
+  resolveDriveAuthUrl,
+  GDriveApiError,
 } from "./gdriveDirect";
+import {
+  sanitizeAccessToken,
+  parseTokenExpiry,
+  isGDriveAuthError,
+} from "@/lib/gdriveToken";
 
 describe("gdriveDirect", () => {
   const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
+    clearRejectedGDriveTokens();
     useAppStore.setState({
       gdriveAccessToken: "test-valid-token",
       gdriveTokenExpiry: Date.now() + 3600 * 1000,
@@ -382,5 +391,211 @@ describe("gdriveDirect", () => {
       URL.createObjectURL = origCreateObjectUrl;
       URL.revokeObjectURL = origRevokeObjectUrl;
     }
+  });
+
+  it("sanitizes Bearer prefixes, quotes, and rejects malformed tokens", () => {
+    expect(sanitizeAccessToken("  Bearer ya29.abc123  ")).toBe("ya29.abc123");
+    expect(sanitizeAccessToken('"Bearer ya29.quoted"')).toBe("ya29.quoted");
+    expect(sanitizeAccessToken("ya29.with space")).toBeNull();
+    expect(sanitizeAccessToken("Bearer ")).toBeNull();
+    expect(sanitizeAccessToken("Bearer")).toBeNull();
+    expect(sanitizeAccessToken("")).toBeNull();
+
+    // Parses Python naive UTC ISO datetime strictly as UTC
+    expect(parseTokenExpiry("2026-12-07T03:00:00")).toBe(Date.parse("2026-12-07T03:00:00Z"));
+    expect(parseTokenExpiry("2026-12-07T03:00:00Z")).toBe(Date.parse("2026-12-07T03:00:00Z"));
+
+    expect(
+      isGDriveAuthError(
+        new Error(
+          "Request had invalid authentication credentials. Expected OAuth 2 access token, login cookie or other valid authentication credential."
+        )
+      )
+    ).toBe(true);
+  });
+
+  it("self-heals on Google 401 even when backend returns the same dead token alongside refresh credentials", async () => {
+    // Frontend has an expired/revoked token and lacks client_secret
+    useAppStore.setState({
+      gdriveAccessToken: "dead-token-1",
+      gdriveTokenExpiry: Date.now() + 3600 * 1000,
+      gdriveRefreshToken: null,
+      gdriveClientId: null,
+      gdriveClientSecret: null,
+    });
+
+    globalThis.fetch = vi.fn().mockImplementation((url: string) => {
+      if (String(url).startsWith("https://www.googleapis.com/drive/v3/files")) {
+        const callCount = (globalThis.fetch as any).mock.calls.filter((c: any[]) =>
+          String(c[0]).startsWith("https://www.googleapis.com/drive/v3/files")
+        ).length;
+        if (callCount === 1) {
+          return Promise.resolve({
+            ok: false,
+            status: 401,
+            statusText: "Unauthorized",
+            json: async () => ({
+              error: {
+                code: 401,
+                message:
+                  "Request had invalid authentication credentials. Expected OAuth 2 access token, login cookie or other valid authentication credential.",
+              },
+            }),
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ files: [{ id: "f1", name: "Recovered.mkv", mimeType: "video/x-matroska" }] }),
+        });
+      }
+
+      if (String(url).includes("/drive/token")) {
+        // Simulates an un-updated backend returning the exact same dead token without expiry,
+        // but including refresh_token + client_id + client_secret
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            access_token: "dead-token-1",
+            expiry: null,
+            refresh_token: "1//backend-refresh",
+            client_id: "backend-cid",
+            client_secret: "backend-csec",
+          }),
+        });
+      }
+
+      if (url === "https://oauth2.googleapis.com/token") {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            access_token: "fresh-healed-token",
+            expires_in: 3600,
+          }),
+        });
+      }
+
+      if (String(url).includes("/drive/sync-token")) {
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ success: true }) });
+      }
+
+      return Promise.reject(new Error(`Unexpected URL: ${url}`));
+    });
+
+    const res = await directListFiles("root");
+    expect(res.files).toHaveLength(1);
+    expect(res.files[0].name).toBe("Recovered.mkv");
+    expect(useAppStore.getState().gdriveAccessToken).toBe("fresh-healed-token");
+  });
+
+  it("clears dead credentials and prevents infinite retry loop when refresh fails with invalid_grant and backend repeats dead token", async () => {
+    useAppStore.setState({
+      gdriveAccessToken: "zombie-token",
+      gdriveTokenExpiry: Date.now() + 3600 * 1000,
+      gdriveRefreshToken: "revoked-refresh",
+      gdriveClientId: "test-cid",
+      gdriveClientSecret: "test-csec",
+    });
+
+    globalThis.fetch = vi.fn().mockImplementation((url: string) => {
+      if (String(url).startsWith("https://www.googleapis.com/drive/v3/files")) {
+        return Promise.resolve({
+          ok: false,
+          status: 401,
+          statusText: "Unauthorized",
+          json: async () => ({
+            error: {
+              code: 401,
+              message:
+                "Request had invalid authentication credentials. Expected OAuth 2 access token, login cookie or other valid authentication credential.",
+            },
+          }),
+        });
+      }
+      if (url === "https://oauth2.googleapis.com/token") {
+        return Promise.resolve({
+          ok: false,
+          status: 400,
+          json: async () => ({ error: "invalid_grant", error_description: "Token has been expired or revoked." }),
+        });
+      }
+      if (String(url).includes("/drive/token")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ access_token: "zombie-token", expiry: null }),
+        });
+      }
+      return Promise.reject(new Error(`Unexpected URL: ${url}`));
+    });
+
+    await expect(directListFiles("root")).rejects.toThrow(GDriveApiError);
+
+    // Dead access token & revoked refresh token must be cleared so UI prompts clean reconnect
+    expect(useAppStore.getState().gdriveAccessToken).toBeNull();
+    expect(useAppStore.getState().gdriveRefreshToken).toBeNull();
+
+    // Subsequent auth status check must NOT re-accept the same rejected zombie token from backend
+    await expect(getValidAccessToken()).rejects.toThrow(GDriveApiError);
+    expect(useAppStore.getState().gdriveAccessToken).toBeNull();
+  });
+
+  it("does not return an already-expired token when refresh and backend both fail", async () => {
+    useAppStore.setState({
+      gdriveAccessToken: "expired-manual-token",
+      gdriveTokenExpiry: Date.now() - 60_000,
+      gdriveRefreshToken: null,
+      gdriveClientId: null,
+      gdriveClientSecret: null,
+    });
+
+    globalThis.fetch = vi.fn().mockRejectedValue(new Error("Backend offline"));
+
+    await expect(getValidAccessToken()).rejects.toThrow(GDriveApiError);
+    expect(useAppStore.getState().gdriveAccessToken).toBeNull();
+  });
+
+  it("validates override token in directTestConnection without mutating store on failure", async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 401,
+      statusText: "Unauthorized",
+      json: async () => ({
+        error: {
+          code: 401,
+          message: "Request had invalid authentication credentials.",
+        },
+      }),
+    });
+
+    await expect(directTestConnection("Bearer bad-token-xyz")).rejects.toThrow(
+      /Invalid or expired Google Drive access token/i
+    );
+    // Original valid token in store remains untouched
+    expect(useAppStore.getState().gdriveAccessToken).toBe("test-valid-token");
+  });
+
+  it("falls back to backend /drive/auth/url when frontend OAuth client_id is empty", async () => {
+    useAppStore.setState({
+      gdriveClientId: null,
+      gdriveClientSecret: null,
+    });
+
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        auth_url:
+          "https://accounts.google.com/o/oauth2/auth?client_id=server-client-id.apps.googleusercontent.com&redirect_uri=https%3A%2F%2Fexample.com%2Fdrive",
+      }),
+    });
+
+    const url = await resolveDriveAuthUrl("https://example.com/drive");
+    expect(url).toContain("server-client-id.apps.googleusercontent.com");
+    expect(useAppStore.getState().gdriveClientId).toBe(
+      "server-client-id.apps.googleusercontent.com"
+    );
   });
 });

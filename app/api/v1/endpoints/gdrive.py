@@ -98,6 +98,7 @@ def sync_token(payload: DriveSyncTokenRequest):
             refresh_token=payload.refresh_token,
             client_id=payload.client_id,
             client_secret=payload.client_secret,
+            expiry=payload.expiry,
         )
         return {"success": True, "message": "Token synced to server successfully."}
     except Exception as e:
@@ -558,9 +559,14 @@ def get_file_meta(file_id: str):
     summary="Get Drive Access Token Info",
     description="Returns valid Google Drive OAuth access token and client credentials for edge workers and direct proxies.",
 )
-def get_drive_access_token():
+def get_drive_access_token(
+    force_refresh: bool = Query(
+        default=False,
+        description="Force refresh the Google Drive OAuth access token from Google.",
+    ),
+):
     try:
-        return gdrive_service.get_access_token_info()
+        return gdrive_service.get_access_token_info(force_refresh=force_refresh)
     except RuntimeError as e:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

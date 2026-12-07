@@ -2,6 +2,11 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { Instance, TorrentFilter } from "@/types";
 import { DEFAULT_GDRIVE_CLIENT_ID, DEFAULT_GDRIVE_CLIENT_SECRET } from "@/api/gdriveDirect";
+import {
+  parseTokenExpiry,
+  sanitizeAccessToken,
+  sanitizeCredentialValue,
+} from "@/lib/gdriveToken";
 
 const DEFAULT_INSTANCES: Instance[] = [
   {
@@ -238,12 +243,30 @@ export const useAppStore = create<AppState>()(
       gdriveApiKey: null,
       setGDriveTokens: (tokens) =>
         set((state) => ({
-          gdriveAccessToken: tokens.accessToken !== undefined ? tokens.accessToken : state.gdriveAccessToken,
-          gdriveRefreshToken: tokens.refreshToken !== undefined ? tokens.refreshToken : state.gdriveRefreshToken,
-          gdriveTokenExpiry: tokens.expiry !== undefined ? tokens.expiry : state.gdriveTokenExpiry,
-          gdriveClientId: tokens.clientId !== undefined ? tokens.clientId : state.gdriveClientId,
-          gdriveClientSecret: tokens.clientSecret !== undefined ? tokens.clientSecret : state.gdriveClientSecret,
-          gdriveApiKey: tokens.apiKey !== undefined ? tokens.apiKey : state.gdriveApiKey,
+          gdriveAccessToken:
+            tokens.accessToken !== undefined
+              ? sanitizeAccessToken(tokens.accessToken)
+              : state.gdriveAccessToken,
+          gdriveRefreshToken:
+            tokens.refreshToken !== undefined
+              ? sanitizeCredentialValue(tokens.refreshToken)
+              : state.gdriveRefreshToken,
+          gdriveTokenExpiry:
+            tokens.expiry !== undefined
+              ? parseTokenExpiry(tokens.expiry)
+              : state.gdriveTokenExpiry,
+          gdriveClientId:
+            tokens.clientId !== undefined
+              ? sanitizeCredentialValue(tokens.clientId)
+              : state.gdriveClientId,
+          gdriveClientSecret:
+            tokens.clientSecret !== undefined
+              ? sanitizeCredentialValue(tokens.clientSecret)
+              : state.gdriveClientSecret,
+          gdriveApiKey:
+            tokens.apiKey !== undefined
+              ? sanitizeCredentialValue(tokens.apiKey)
+              : state.gdriveApiKey,
         })),
       clearGDriveTokens: () =>
         set({
@@ -327,6 +350,15 @@ export const useAppStore = create<AppState>()(
           } else {
             state.instances = DEFAULT_INSTANCES;
           }
+          if (state.gdriveAccessToken) {
+            state.gdriveAccessToken = sanitizeAccessToken(state.gdriveAccessToken);
+          }
+          if (state.gdriveRefreshToken) {
+            state.gdriveRefreshToken = sanitizeCredentialValue(state.gdriveRefreshToken);
+          }
+          if (state.gdriveTokenExpiry !== undefined && state.gdriveTokenExpiry !== null) {
+            state.gdriveTokenExpiry = parseTokenExpiry(state.gdriveTokenExpiry);
+          }
           if (!state.gdriveClientId || state.gdriveClientId.includes("YOUR_CLIENT_ID")) {
             state.gdriveClientId = DEFAULT_GDRIVE_CLIENT_ID || null;
           }
@@ -344,6 +376,15 @@ export const useAppStore = create<AppState>()(
           }
         }
         if (state) {
+          if (state.gdriveAccessToken) {
+            state.gdriveAccessToken = sanitizeAccessToken(state.gdriveAccessToken);
+          }
+          if (state.gdriveRefreshToken) {
+            state.gdriveRefreshToken = sanitizeCredentialValue(state.gdriveRefreshToken);
+          }
+          if (state.gdriveTokenExpiry !== undefined && state.gdriveTokenExpiry !== null) {
+            state.gdriveTokenExpiry = parseTokenExpiry(state.gdriveTokenExpiry);
+          }
           if (!state.gdriveClientId || state.gdriveClientId.includes("YOUR_CLIENT_ID")) {
             state.gdriveClientId = DEFAULT_GDRIVE_CLIENT_ID || null;
           }

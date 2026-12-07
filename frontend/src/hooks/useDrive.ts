@@ -16,6 +16,7 @@ import {
 } from "@/api/gdriveDirect";
 import { useActiveInstance } from "@/hooks/useTorrents";
 import { useAppStore } from "@/stores/appStore";
+import { isGDriveAuthError } from "@/lib/gdriveToken";
 import type { DriveFileItem, DriveDownloadToServerItem } from "@/types";
 import toast from "react-hot-toast";
 
@@ -100,7 +101,7 @@ export function useDriveFileMeta(fileId?: string) {
     queryKey: ["drive-file-meta", fileId, gdriveAccessToken],
     queryFn: () => directGetFileMeta(fileId!),
     enabled: !!fileId,
-    retry: 1,
+    retry: (failureCount, err) => !isGDriveAuthError(err) && failureCount < 1,
     staleTime: 30000,
   });
 }

@@ -238,4 +238,88 @@ async def test_gdrive_download_to_server():
         assert "cleared_count" in clear_resp.json()
 
 
+def test_gdrive_save_sync_token_persists_utc_expiry_and_prevents_expired_fallback(tmp_path, monkeypatch):
+    import json
+    from datetime import datetime, timedelta, timezone
+    from app.services.gdrive_service import GDriveService
+
+    token_file = tmp_path / "token.json"
+    monkeypatch.setattr("app.services.gdrive_service.TOKEN_FILE", str(token_file))
+
+    svc = GDriveService()
+    svc.save_sync_token(
+        access_token="fresh-token-123",
+        refresh_token="1//refresh-abc",
+        client_id="cid-123",
+        client_secret="csec-123",
+    )
+
+    saved = json.loads(token_file.read_text())
+    assert saved["token"] == "fresh-token-123"
+    assert saved["expiry"].endswith("Z")
+
+    # Token info must serialize UTC expiry with trailing 'Z'
+    info = svc.get_access_token_info()
+    assert info["access_token"] == "fresh-token-123"
+    assert info["expiry"].endswith("Z")
+
+    # An explicitly expired token without refresh_token must NOT be returned as valid
+    expired_time = (datetime.now(timezone.utc) - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    token_file.write_text(
+        json.dumps(
+            {
+                "token": "dead-expired-token",
+                "expiry": expired_time,
+            }
+        )
+    )
+    assert svc.get_credentials() is None
+    assert svc.get_credentials(force_refresh=True) is None
+
+
+def test_gdrive_get_credentials_refreshes_legacy_token_without_expiry(tmp_path, monkeypatch):
+    import json
+    from datetime import datetime, timedelta, timezone
+    from google.oauth2.credentials import Credentials
+    from app.services.gdrive_service import GDriveService
+
+    token_file = tmp_path / "token.json"
+    monkeypatch.setattr("app.services.gdrive_service.TOKEN_FILE", str(token_file))
+
+    # Legacy synced token.json without 'expiry' field
+    token_file.write_text(
+        json.dumps(
+            {
+                "token": "stale-legacy-token",
+                "refresh_token": "1//valid-refresh",
+                "token_uri": "https://oauth2.googleapis.com/token",
+                "client_id": "cid",
+                "client_secret": "csec",
+                "scopes": ["https://www.googleapis.com/auth/drive"],
+            }
+        )
+    )
+
+    refreshed_calls = []
+
+    def fake_refresh(self, request):
+        refreshed_calls.append(True)
+        self.token = "brand-new-refreshed-token"
+        self.expiry = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=1)
+
+    monkeypatch.setattr(Credentials, "refresh", fake_refresh)
+
+    svc = GDriveService()
+    creds = svc.get_credentials()
+    assert creds is not None
+    assert refreshed_calls == [True]
+    assert creds.token == "brand-new-refreshed-token"
+
+    # force_refresh=True must refresh again even when not expired
+    creds2 = svc.get_credentials(force_refresh=True)
+    assert creds2 is not None
+    assert len(refreshed_calls) == 2
+
+
+
 

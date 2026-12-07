@@ -3,11 +3,14 @@ import { Modal } from "@/components/ui/Modal";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAppStore } from "@/stores/appStore";
 import {
-  directGetAuthUrl,
+  resolveDriveAuthUrl,
   directExchangeAuthCode,
   directTestConnection,
   getValidAccessToken,
+  clearRejectedGDriveTokens,
+  syncTokenToBackend,
 } from "@/api/gdriveDirect";
+import { sanitizeAccessToken } from "@/lib/gdriveToken";
 import {
   HardDrive,
   ExternalLink,
@@ -38,12 +41,18 @@ export function DriveAuthModal({ open, onClose }: DriveAuthModalProps) {
   const redirectUri =
     typeof window !== "undefined" ? `${window.location.origin}/drive` : undefined;
 
-  const handleGetAuthUrl = () => {
+  const handleGetAuthUrl = async () => {
+    setErrorMsg("");
+    setStatus("idle");
     try {
-      const url = directGetAuthUrl(redirectUri);
+      const url = await resolveDriveAuthUrl(redirectUri);
       window.open(url, "_blank", "noopener,noreferrer");
-    } catch {
-      toast.error("Failed to generate authorization URL");
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Failed to generate authorization URL";
+      setStatus("error");
+      setErrorMsg(msg);
+      toast.error(msg);
     }
   };
 
@@ -81,19 +90,26 @@ export function DriveAuthModal({ open, onClose }: DriveAuthModalProps) {
   };
 
   const handleConnectDirectToken = async () => {
-    if (!directTokenInput.trim()) return;
+    const cleanToken = sanitizeAccessToken(directTokenInput);
+    if (!cleanToken) {
+      setStatus("error");
+      setErrorMsg("Invalid access token format. Paste a valid Google OAuth 2 access token.");
+      return;
+    }
     setLoading(true);
     setStatus("idle");
     setErrorMsg("");
     try {
-      const token = directTokenInput.trim();
+      // Verify connection directly BEFORE persisting to store so invalid tokens never poison app state
+      const test = await directTestConnection(cleanToken);
+      const expiryMs = Date.now() + 3500 * 1000;
+      clearRejectedGDriveTokens();
       setGDriveTokens({
-        accessToken: token,
-        expiry: Date.now() + 3500 * 1000,
+        accessToken: cleanToken,
+        expiry: expiryMs,
       });
+      void syncTokenToBackend(cleanToken, undefined, undefined, undefined, expiryMs);
 
-      // Verify connection directly
-      const test = await directTestConnection();
       setStatus("success");
       toast.success(`Connected as ${test.user || test.email}!`);
       qc.invalidateQueries({ queryKey: ["drive-auth-status"] });
@@ -117,8 +133,11 @@ export function DriveAuthModal({ open, onClose }: DriveAuthModalProps) {
     setStatus("idle");
     setErrorMsg("");
     try {
+      clearRejectedGDriveTokens();
       const token = await getValidAccessToken(true);
       if (token) {
+        // Verify synced token works (and auto-refresh via fetchGDriveApi if backend returned a stale token + refresh creds)
+        await directTestConnection();
         setStatus("success");
         toast.success("Google Drive token imported!");
         qc.invalidateQueries({ queryKey: ["drive-auth-status"] });
@@ -131,7 +150,7 @@ export function DriveAuthModal({ open, onClose }: DriveAuthModalProps) {
       }
     } catch (err: any) {
       setStatus("error");
-      setErrorMsg(err?.message || "No saved token found on server");
+      setErrorMsg(err?.message || "No valid saved token found on server");
     } finally {
       setLoading(false);
     }

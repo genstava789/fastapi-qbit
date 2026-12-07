@@ -30,8 +30,8 @@ export function DriveFolderPickerModal({
   const [newFolderName, setNewFolderName] = useState("");
   const [setAsDefault, setSetAsDefault] = useState(false);
 
-  const { data: files, isLoading } = useDriveFiles(currentFolderId);
-  const { data: breadcrumb } = useDriveBreadcrumb(currentFolderId);
+  const { data: files, isLoading } = useDriveFiles(currentFolderId, open);
+  const { data: breadcrumb } = useDriveBreadcrumb(open ? currentFolderId : undefined);
   const createFolder = useCreateDriveFolder();
   const { setDriveDefaultFolder } = useAppStore();
   const { mutation: defaultPathMutation } = useDriveDefaultPath();

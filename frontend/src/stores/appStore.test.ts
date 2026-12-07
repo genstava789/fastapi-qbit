@@ -174,5 +174,11 @@ describe("useAppStore", () => {
     expect(clearedState.gdriveTokenExpiry).toBeNull();
     // Keeps client credentials intact across disconnects
     expect(clearedState.gdriveClientId).toBe("test-client-id");
+
+    // Sanitizes Bearer prefixes and rejects malformed tokens
+    store.setGDriveTokens({ accessToken: "  Bearer ya29.sanitized-token  " });
+    expect(useAppStore.getState().gdriveAccessToken).toBe("ya29.sanitized-token");
+    store.setGDriveTokens({ accessToken: "Bearer " });
+    expect(useAppStore.getState().gdriveAccessToken).toBeNull();
   });
 });

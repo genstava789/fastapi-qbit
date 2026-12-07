@@ -10,6 +10,7 @@ import {
   useBatchDeleteDriveFiles,
 } from "@/hooks/useDrive";
 import { directExchangeAuthCode, downloadDriveFile, directGetFileMeta } from "@/api/gdriveDirect";
+import { isGDriveAuthError } from "@/lib/gdriveToken";
 import { useQueryClient } from "@tanstack/react-query";
 import { useHealth } from "@/hooks/useTorrents";
 import { formatBytes, formatCompactDate, cn } from "@/lib/utils";
@@ -173,6 +174,8 @@ export function DrivePage() {
 
   // Breadcrumb horizontal scroll ref
   const breadcrumbScrollRef = useRef<HTMLDivElement>(null);
+  // Prevent duplicate single-use OAuth code exchange (e.g. React StrictMode double-invoke)
+  const exchangedCodeRef = useRef<string | null>(null);
 
   const { data: authStatus, isLoading: authLoading } = useDriveAuthStatus();
   const isAuthenticated = !!authStatus?.authenticated;
@@ -213,7 +216,8 @@ export function DrivePage() {
   // Auto-exchange OAuth code if redirected with ?code=...
   useEffect(() => {
     const code = searchParams.get("code");
-    if (code) {
+    if (code && exchangedCodeRef.current !== code) {
+      exchangedCodeRef.current = code;
       const redirectUri = `${window.location.origin}/drive`;
       toast.loading(S.oauthConnecting, { id: "gdrive-oauth" });
       directExchangeAuthCode(code, redirectUri)
@@ -222,6 +226,7 @@ export function DrivePage() {
             toast.success(S.oauthConnected, { id: "gdrive-oauth" });
             qc.invalidateQueries({ queryKey: ["drive-auth-status"] });
             qc.invalidateQueries({ queryKey: ["drive-files"] });
+            qc.invalidateQueries({ queryKey: ["drive-storage"] });
           } else {
             toast.error(res.message || S.oauthFailed, { id: "gdrive-oauth" });
           }
@@ -880,39 +885,63 @@ export function DrivePage() {
         <ListSkeleton rows={viewMode === "grid" ? 8 : 6} />
       ) : filesError ? (
         /* Error State */
-        <div className="glass rounded-2xl border border-danger/30 bg-danger/5 p-6 sm:p-8 text-center space-y-3">
-          <div className="w-11 h-11 rounded-2xl bg-danger/15 flex items-center justify-center mx-auto text-danger">
-            <AlertTriangle className="w-5 h-5" />
-          </div>
-          <div className="space-y-1">
-            <h3 className="text-sm sm:text-base font-semibold text-text-primary">
-              {S.loadErrorTitle}
-            </h3>
-            <p className="text-xs text-text-secondary max-w-sm mx-auto">
-              {(filesErrorObj as any)?.response?.data?.detail ||
-                (filesErrorObj as any)?.message ||
-                S.loadErrorFallback}
-            </p>
-          </div>
-          <div className="flex items-center justify-center gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => refetchFiles()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-accent text-white text-xs font-medium hover:bg-accent-hover transition-colors"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>{S.retry}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate("/drive-setting")}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surface-elevated border border-glass-border text-text-secondary hover:text-text-primary text-xs font-medium transition-colors"
-            >
-              <Settings className="w-3.5 h-3.5" />
-              <span>{S.driveSettings}</span>
-            </button>
-          </div>
-        </div>
+        (() => {
+          const isAuthFailure = isGDriveAuthError(filesErrorObj);
+          const errorMessage = isAuthFailure
+            ? S.authErrorDescription
+            : (filesErrorObj as any)?.response?.data?.detail ||
+              (filesErrorObj as any)?.message ||
+              S.loadErrorFallback;
+
+          return (
+            <div className="glass rounded-2xl border border-danger/30 bg-danger/5 p-6 sm:p-8 text-center space-y-3">
+              <div className="w-11 h-11 rounded-2xl bg-danger/15 flex items-center justify-center mx-auto text-danger">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm sm:text-base font-semibold text-text-primary">
+                  {isAuthFailure ? S.authErrorTitle : S.loadErrorTitle}
+                </h3>
+                <p className="text-xs text-text-secondary max-w-sm mx-auto">
+                  {errorMessage}
+                </p>
+              </div>
+              <div className="flex items-center justify-center flex-wrap gap-2 pt-1">
+                {isAuthFailure && (
+                  <button
+                    type="button"
+                    onClick={() => setAuthModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-accent text-white text-xs font-medium hover:bg-accent-hover transition-colors shadow-sm"
+                  >
+                    <HardDrive className="w-3.5 h-3.5" />
+                    <span>{S.reconnectButton}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => refetchFiles()}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium transition-colors",
+                    isAuthFailure
+                      ? "bg-surface-elevated border border-glass-border text-text-secondary hover:text-text-primary"
+                      : "bg-accent text-white hover:bg-accent-hover"
+                  )}
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>{S.retry}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate("/drive-setting")}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surface-elevated border border-glass-border text-text-secondary hover:text-text-primary text-xs font-medium transition-colors"
+                >
+                  <Settings className="w-3.5 h-3.5" />
+                  <span>{S.driveSettings}</span>
+                </button>
+              </div>
+            </div>
+          );
+        })()
       ) : (
         <div>
           {filteredItems.folders.length === 0 && filteredItems.files.length === 0 ? (
@@ -1649,6 +1678,8 @@ export function DrivePage() {
           }}
         />
       )}
+      {/* Reconnect / Switch Google Drive Account Modal */}
+      <DriveAuthModal open={authModalOpen} onClose={() => setAuthModalOpen(false)} />
     </div>
   );
 }

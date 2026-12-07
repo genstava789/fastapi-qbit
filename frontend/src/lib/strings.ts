@@ -67,6 +67,10 @@ export const UI_STRINGS = {
     gridViewAria: "Grid View",
     loadErrorTitle: "Failed to Load Files",
     loadErrorFallback: "An error occurred while fetching files from Google Drive.",
+    authErrorTitle: "Google Drive Session Expired",
+    authErrorDescription:
+      "Your Google Drive authentication credentials are invalid or expired. Please reconnect your account to continue.",
+    reconnectButton: "Reconnect Google Drive",
     retry: "Try Again",
     driveSettings: "Drive Settings",
     emptySearch: "No matching files or folders",

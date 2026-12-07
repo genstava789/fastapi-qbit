@@ -5,7 +5,8 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Tuple
 
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
@@ -138,8 +139,52 @@ class GDriveService:
             logger.error(f"Failed to exchange authorization code: {e}")
             return False
 
-    def get_credentials(self) -> Optional[Credentials]:
-        """Load credentials from token.json, refresh if expired, or return direct Credentials."""
+    @staticmethod
+    def _parse_utc_expiry(raw_expiry: Optional[str]) -> Optional[datetime]:
+        """Parse an ISO-8601 expiry string into naive UTC datetime (google-auth format)."""
+        if not raw_expiry or not isinstance(raw_expiry, str):
+            return None
+        try:
+            normalized = raw_expiry.strip()
+            if normalized.endswith("Z"):
+                normalized = normalized[:-1] + "+00:00"
+            dt = datetime.fromisoformat(normalized)
+            if dt.tzinfo is not None:
+                dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+            return dt
+        except Exception:
+            return None
+
+    @staticmethod
+    def _format_utc_expiry(exp: Optional[datetime]) -> Optional[str]:
+        """Serialize a datetime as explicit UTC ISO-8601 with trailing 'Z'."""
+        if not exp:
+            return None
+        if exp.tzinfo is not None:
+            exp = exp.astimezone(timezone.utc).replace(tzinfo=None)
+        return exp.isoformat() + "Z"
+
+    def _load_client_secrets_fallback(self) -> Tuple[Optional[str], Optional[str]]:
+        """Read client_id and client_secret from credentials.json when available."""
+        creds_path = self._get_credentials_path()
+        if not os.path.exists(creds_path):
+            return None, None
+        try:
+            with open(creds_path, "r") as f:
+                cdata = json.load(f)
+            winfo = cdata.get("web") or cdata.get("installed") or {}
+            cid = winfo.get("client_id")
+            csec = winfo.get("client_secret")
+            if cid and "YOUR_CLIENT_ID" in str(cid):
+                cid = None
+            if csec and "YOUR_CLIENT_SECRET" in str(csec):
+                csec = None
+            return cid, csec
+        except Exception:
+            return None, None
+
+    def get_credentials(self, force_refresh: bool = False) -> Optional[Credentials]:
+        """Load credentials from token.json, refresh if expired or requested, and never return dead tokens."""
         if not os.path.exists(TOKEN_FILE) or os.path.getsize(TOKEN_FILE) == 0:
             return None
         try:
@@ -151,18 +196,39 @@ class GDriveService:
             if not isinstance(data, dict):
                 return None
 
+            parsed_expiry = self._parse_utc_expiry(data.get("expiry"))
+            now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+            is_explicitly_expired = parsed_expiry is not None and parsed_expiry <= now_utc
+
             creds = None
             if data.get("refresh_token"):
+                auth_data = dict(data)
+                if not auth_data.get("client_id") or not auth_data.get("client_secret"):
+                    fallback_cid, fallback_csec = self._load_client_secrets_fallback()
+                    if not auth_data.get("client_id") and fallback_cid:
+                        auth_data["client_id"] = fallback_cid
+                    if not auth_data.get("client_secret") and fallback_csec:
+                        auth_data["client_secret"] = fallback_csec
+
                 try:
-                    creds = Credentials.from_authorized_user_info(data, SCOPES)
-                    if creds and creds.expired and creds.refresh_token:
+                    creds = Credentials.from_authorized_user_info(auth_data, SCOPES)
+                    # Refresh when explicitly requested, expired, or missing expiry metadata
+                    # (legacy synced token.json files without expiry would otherwise appear non-expired forever).
+                    needs_refresh = force_refresh or creds.expired or creds.expiry is None
+                    if creds and needs_refresh and creds.refresh_token:
                         creds.refresh(Request())
                         with open(TOKEN_FILE, "w") as token_file:
                             token_file.write(creds.to_json())
                 except Exception as ex:
-                    logger.debug(f"from_authorized_user_info refresh failed: {ex}")
+                    logger.warning(f"Google Drive token refresh failed: {ex}")
+                    if force_refresh or is_explicitly_expired or (creds and creds.expired):
+                        return None
+                    creds = None
 
             if not creds or not creds.valid:
+                # Never return a dead/expired token or pretend force_refresh succeeded without refresh
+                if force_refresh or is_explicitly_expired:
+                    return None
                 token_val = data.get("token") or data.get("access_token")
                 if token_val:
                     creds = Credentials(
@@ -171,6 +237,7 @@ class GDriveService:
                         client_id=data.get("client_id"),
                         client_secret=data.get("client_secret"),
                         scopes=SCOPES,
+                        expiry=parsed_expiry,
                     )
 
             if creds and creds.valid:
@@ -623,6 +690,7 @@ class GDriveService:
         refresh_token: Optional[str] = None,
         client_id: Optional[str] = None,
         client_secret: Optional[str] = None,
+        expiry: Optional[str] = None,
     ) -> None:
         """Save a synchronized Google Drive token from client to server token.json."""
         existing_data: Dict[str, Any] = {}
@@ -639,11 +707,25 @@ class GDriveService:
         if not client_secret:
             client_secret = existing_data.get("client_secret")
 
+        parsed_expiry = self._parse_utc_expiry(expiry)
+        if parsed_expiry is not None:
+            eff_expiry = self._format_utc_expiry(parsed_expiry)
+        elif (
+            access_token == existing_data.get("token")
+            and existing_data.get("expiry")
+        ):
+            eff_expiry = existing_data.get("expiry")
+        else:
+            default_exp = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(minutes=50)
+            eff_expiry = self._format_utc_expiry(default_exp)
+
         token_data: Dict[str, Any] = {
             "token": access_token,
             "token_uri": "https://oauth2.googleapis.com/token",
             "scopes": SCOPES,
         }
+        if eff_expiry:
+            token_data["expiry"] = eff_expiry
         if eff_refresh:
             token_data["refresh_token"] = eff_refresh
 
@@ -1156,15 +1238,15 @@ class GDriveService:
             "iconLink": item.get("iconLink"),
         }
 
-    def get_access_token_info(self) -> Dict[str, Any]:
+    def get_access_token_info(self, force_refresh: bool = False) -> Dict[str, Any]:
         """Return valid Google Drive access token, expiry, and OAuth credentials for edge workers."""
-        creds = self.get_credentials()
+        creds = self.get_credentials(force_refresh=force_refresh)
         if not creds:
             raise RuntimeError("Not authenticated with Google Drive.")
 
         info: Dict[str, Any] = {
             "access_token": creds.token,
-            "expiry": creds.expiry.isoformat() if getattr(creds, "expiry", None) else None,
+            "expiry": self._format_utc_expiry(getattr(creds, "expiry", None)),
             "token_uri": getattr(creds, "token_uri", "https://oauth2.googleapis.com/token"),
         }
         if getattr(creds, "refresh_token", None):
@@ -1228,15 +1310,11 @@ class GDriveService:
 
         resp = requests.get(url, headers=headers, stream=True, timeout=60)
 
-        # If 401 Unauthorized, refresh if possible and retry once
+        # If 401 Unauthorized, force refresh if possible and retry once
         if resp.status_code == 401:
             try:
-                creds = self.get_credentials()
-                if creds:
-                    if creds.refresh_token:
-                        creds.refresh(Request())
-                        with open(TOKEN_FILE, "w") as token_file:
-                            token_file.write(creds.to_json())
+                creds = self.get_credentials(force_refresh=True)
+                if creds and creds.token:
                     headers["Authorization"] = f"Bearer {creds.token}"
                     resp = requests.get(url, headers=headers, stream=True, timeout=60)
             except Exception as e:

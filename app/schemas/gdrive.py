@@ -94,6 +94,7 @@ class DriveSyncTokenRequest(BaseModel):
     refresh_token: Optional[str] = Field(default=None, description="Google Drive refresh token")
     client_id: Optional[str] = Field(default=None, description="Google OAuth Client ID")
     client_secret: Optional[str] = Field(default=None, description="Google OAuth Client Secret")
+    expiry: Optional[str] = Field(default=None, description="Optional UTC ISO-8601 expiry timestamp")
 
 
 class DriveDownloadToServerItem(BaseModel):

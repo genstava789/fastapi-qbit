@@ -69,6 +69,57 @@ const GDOC_EXPORT_FORMATS: Record<string, { mime: string; ext: string }> = {
   "application/vnd.google-apps.drawing": { mime: "image/png", ext: "png" },
 };
 
+function sanitizeBearerToken(raw?: string | null): string | null {
+  if (!raw) return null;
+  let value = raw.trim();
+  while (/^bearer\s+/i.test(value)) {
+    value = value.replace(/^bearer\s+/i, "").trim();
+  }
+  if (!value || /^bearer$/i.test(value) || /\s/.test(value)) return null;
+  return value;
+}
+
+function parseUtcExpiryMs(raw?: string | number | null): number | null {
+  if (typeof raw === "number") return Number.isFinite(raw) && raw > 0 ? raw : null;
+  if (typeof raw !== "string") return null;
+  let s = raw.trim();
+  if (!s) return null;
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(s) && !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
+    s = `${s}Z`;
+  }
+  const parsed = Date.parse(s);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+async function refreshViaGoogleOAuth(
+  clientId: string,
+  clientSecret: string | undefined,
+  refreshToken: string
+): Promise<{ accessToken: string; expiresAt: number } | null> {
+  const params = new URLSearchParams({
+    client_id: clientId,
+    refresh_token: refreshToken,
+    grant_type: "refresh_token",
+  });
+  if (clientSecret) {
+    params.append("client_secret", clientSecret);
+  }
+  const resp = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: params,
+  });
+  if (!resp.ok) return null;
+  const data: any = await resp.json();
+  const token = sanitizeBearerToken(data?.access_token);
+  if (!token) return null;
+  const expiresIn = Number(data.expires_in || 3600);
+  return {
+    accessToken: token,
+    expiresAt: Date.now() + Math.max(60, expiresIn - 300) * 1000,
+  };
+}
+
 /**
  * Obtain a valid Google Drive OAuth access token.
  */
@@ -78,8 +129,9 @@ async function getAccessToken(
   forceRefresh = false,
   explicitToken?: string | null
 ): Promise<string> {
-  if (explicitToken && !forceRefresh) {
-    return explicitToken;
+  const cleanExplicit = sanitizeBearerToken(explicitToken);
+  if (cleanExplicit && !forceRefresh) {
+    return cleanExplicit;
   }
 
   const now = Date.now();
@@ -92,26 +144,14 @@ async function getAccessToken(
   const clientSecret = env.GDRIVE_CLIENT_SECRET;
   if (env.GDRIVE_REFRESH_TOKEN && clientId && clientSecret) {
     try {
-      const resp = await fetch("https://oauth2.googleapis.com/token", {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({
-          client_id: clientId,
-          client_secret: clientSecret,
-          refresh_token: env.GDRIVE_REFRESH_TOKEN,
-          grant_type: "refresh_token",
-        }),
-      });
-      if (resp.ok) {
-        const data: any = await resp.json();
-        if (data.access_token) {
-          const expiresIn = data.expires_in || 3600;
-          cachedToken = {
-            accessToken: data.access_token,
-            expiresAt: now + (expiresIn - 300) * 1000,
-          };
-          return data.access_token;
-        }
+      const refreshed = await refreshViaGoogleOAuth(
+        clientId,
+        clientSecret,
+        env.GDRIVE_REFRESH_TOKEN
+      );
+      if (refreshed) {
+        cachedToken = refreshed;
+        return refreshed.accessToken;
       }
     } catch (e) {
       console.warn("Direct OAuth refresh failed, falling back to backend:", e);
@@ -119,11 +159,12 @@ async function getAccessToken(
   }
 
   // 2. Retrieve active token from FastAPI backend
-  const tokenUrl = `${backendBase.replace(/\/+$/, "")}/api/v1/drive/token`;
+  const query = forceRefresh ? "?force_refresh=true" : "";
+  const tokenUrl = `${backendBase.replace(/\/+$/, "")}/api/v1/drive/token${query}`;
   const resp = await fetch(tokenUrl, {
     method: "GET",
     headers: { Accept: "application/json" },
-    signal: AbortSignal.timeout(3000),
+    signal: AbortSignal.timeout(4000),
   });
 
   if (!resp.ok) {
@@ -134,30 +175,56 @@ async function getAccessToken(
   }
 
   const tokenData: any = await resp.json();
-  if (!tokenData.access_token) {
-    throw new Error("Backend response did not include a valid Google Drive access_token");
+  const backendToken = sanitizeBearerToken(tokenData.access_token);
+  const parsedExpiry = parseUtcExpiryMs(tokenData.expiry);
+  const isStaleOrSame =
+    !backendToken ||
+    (forceRefresh && cleanExplicit !== null && backendToken === cleanExplicit) ||
+    (parsedExpiry !== null && parsedExpiry <= now + 30000);
+
+  if (isStaleOrSame && tokenData.refresh_token && tokenData.client_id) {
+    try {
+      const refreshed = await refreshViaGoogleOAuth(
+        tokenData.client_id,
+        tokenData.client_secret,
+        tokenData.refresh_token
+      );
+      if (refreshed) {
+        cachedToken = refreshed;
+        return refreshed.accessToken;
+      }
+    } catch (e) {
+      console.warn("Worker fallback OAuth refresh failed:", e);
+    }
+  }
+
+  if (!backendToken || isStaleOrSame) {
+    throw new Error("Backend did not return a valid, non-expired Google Drive access_token");
   }
 
   cachedToken = {
-    accessToken: tokenData.access_token,
-    expiresAt: now + 3000 * 1000, // cache for 50 minutes
+    accessToken: backendToken,
+    expiresAt: parsedExpiry ? Math.min(parsedExpiry - 60000, now + 3000 * 1000) : now + 3000 * 1000,
   };
 
-  return tokenData.access_token;
+  return backendToken;
 }
 
 /**
  * Fetch file metadata from Google Drive API v3
  */
-async function fetchFileMetadata(fileId: string, token: string): Promise<any | null> {
+async function fetchFileMetadata(
+  fileId: string,
+  token: string
+): Promise<{ meta: any | null; status: number }> {
   const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
     fileId
   )}?fields=id,name,mimeType,size,fileExtension&supportsAllDrives=true`;
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${token}` },
   });
-  if (!res.ok) return null;
-  return await res.json();
+  if (!res.ok) return { meta: null, status: res.status };
+  return { meta: await res.json(), status: res.status };
 }
 
 /**
@@ -181,12 +248,29 @@ async function streamGoogleDriveFile(
 
   try {
     let token = await getAccessToken(backendBase, env, false, explicitToken);
-    let meta = await fetchFileMetadata(fileId, token);
+    let metaResult = await fetchFileMetadata(fileId, token);
 
     // If metadata fetch failed with 401, refresh token and retry
-    if (!meta) {
+    if (metaResult.status === 401) {
       token = await getAccessToken(backendBase, env, true, explicitToken);
-      meta = await fetchFileMetadata(fileId, token);
+      metaResult = await fetchFileMetadata(fileId, token);
+    }
+
+    const meta = metaResult.meta;
+    if (metaResult.status === 401) {
+      return new Response(
+        JSON.stringify({
+          error: "Google Drive authentication expired or invalid",
+          fileId,
+        }),
+        {
+          status: 401,
+          headers: {
+            "Content-Type": "application/json",
+            "Access-Control-Allow-Origin": "*",
+          },
+        }
+      );
     }
 
     const fileName = explicitFileName || meta?.name || `file_${fileId}`;

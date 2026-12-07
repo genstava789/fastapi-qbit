@@ -1,4 +1,9 @@
 import { useAppStore } from "@/stores/appStore";
+import {
+  parseTokenExpiry,
+  sanitizeAccessToken,
+  sanitizeCredentialValue,
+} from "@/lib/gdriveToken";
 import type {
   DriveBreadcrumb,
   DriveFileItem,
@@ -56,6 +61,49 @@ export class GDriveApiError extends Error {
   }
 }
 
+// Track tokens already rejected with 401 by Google Drive in this session so we never
+// loop forever on a stale token re-fetched from an unrefreshed backend cache.
+const rejectedTokens = new Set<string>();
+const MAX_REJECTED_TOKENS = 50;
+
+// Deduplicate concurrent token refreshes across simultaneous Drive queries.
+let inFlightRefresh: Promise<string> | null = null;
+
+function markTokenRejected(token?: string | null): void {
+  const clean = sanitizeAccessToken(token);
+  if (!clean) return;
+  if (rejectedTokens.size >= MAX_REJECTED_TOKENS) {
+    const oldest = rejectedTokens.values().next().value;
+    if (oldest) rejectedTokens.delete(oldest);
+  }
+  rejectedTokens.add(clean);
+}
+
+/**
+ * Clear the in-memory set of 401-rejected access tokens (used on fresh sign-in / logout / tests).
+ */
+export function clearRejectedGDriveTokens(): void {
+  rejectedTokens.clear();
+}
+
+function invalidateStoredAccessToken(clearRefreshToken = false): void {
+  const store = useAppStore.getState();
+  const updates: { accessToken: null; expiry: null; refreshToken?: null } = {
+    accessToken: null,
+    expiry: null,
+  };
+  if (clearRefreshToken) {
+    updates.refreshToken = null;
+  }
+  if (
+    store.gdriveAccessToken !== null ||
+    store.gdriveTokenExpiry !== null ||
+    (clearRefreshToken && store.gdriveRefreshToken !== null)
+  ) {
+    store.setGDriveTokens(updates);
+  }
+}
+
 /**
  * Synchronize Google Drive OAuth tokens to active backend so server-side operations
  * (e.g. Copy to Local Server) have access without prompting for auth again.
@@ -64,24 +112,40 @@ export async function syncTokenToBackend(
   accessToken: string,
   refreshToken?: string,
   clientId?: string,
-  clientSecret?: string
+  clientSecret?: string,
+  expiryMs?: number | null
 ): Promise<void> {
   try {
+    const cleanToken = sanitizeAccessToken(accessToken);
+    if (!cleanToken) return;
     const store = useAppStore.getState();
     const activeInstance = store.instances.find((i) => i.id === store.activeInstanceId) || store.instances[0];
     if (!activeInstance?.url) return;
     const url = `${activeInstance.url.replace(/\/+$/, "")}${activeInstance.apiPrefix || "/api/v1"}/drive/sync-token`;
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 2000);
+    const resolvedExpiry = parseTokenExpiry(expiryMs ?? store.gdriveTokenExpiry);
     await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: controller.signal,
       body: JSON.stringify({
-        access_token: accessToken,
-        refresh_token: refreshToken || store.gdriveRefreshToken || undefined,
-        client_id: clientId || store.gdriveClientId || DEFAULT_GDRIVE_CLIENT_ID || undefined,
-        client_secret: clientSecret || store.gdriveClientSecret || DEFAULT_GDRIVE_CLIENT_SECRET || undefined,
+        access_token: cleanToken,
+        refresh_token:
+          sanitizeCredentialValue(refreshToken) ||
+          sanitizeCredentialValue(store.gdriveRefreshToken) ||
+          undefined,
+        client_id:
+          sanitizeCredentialValue(clientId) ||
+          sanitizeCredentialValue(store.gdriveClientId) ||
+          sanitizeCredentialValue(DEFAULT_GDRIVE_CLIENT_ID) ||
+          undefined,
+        client_secret:
+          sanitizeCredentialValue(clientSecret) ||
+          sanitizeCredentialValue(store.gdriveClientSecret) ||
+          sanitizeCredentialValue(DEFAULT_GDRIVE_CLIENT_SECRET) ||
+          undefined,
+        expiry: resolvedExpiry ? new Date(resolvedExpiry).toISOString() : undefined,
       }),
     }).finally(() => clearTimeout(timeoutId));
   } catch (err) {
@@ -89,85 +153,173 @@ export async function syncTokenToBackend(
   }
 }
 
-/**
- * Retrieve a valid Google Drive access token directly in the browser.
- * Auto-refreshes if refresh token and credentials exist.
- * Optionally synchronizes once from the backend if frontend state is uninitialized.
- */
-export async function getValidAccessToken(forceRefresh = false): Promise<string> {
+type DirectOAuthRefreshResult =
+  | { ok: true; accessToken: string; expiry: number }
+  | { ok: false; errorCode?: string; errorDescription?: string; status?: number };
+
+async function requestDirectOAuthRefresh(
+  refreshToken: string,
+  clientId: string,
+  clientSecret?: string | null
+): Promise<DirectOAuthRefreshResult> {
+  try {
+    const params = new URLSearchParams({
+      client_id: clientId,
+      refresh_token: refreshToken,
+      grant_type: "refresh_token",
+    });
+    if (clientSecret) {
+      params.append("client_secret", clientSecret);
+    }
+
+    const res = await fetch(OAUTH_TOKEN_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: params.toString(),
+    });
+
+    if (res.ok) {
+      const tokenData = await res.json();
+      const freshToken = sanitizeAccessToken(tokenData.access_token);
+      if (freshToken) {
+        const now = Date.now();
+        const expiresIn = Number(tokenData.expires_in || 3600);
+        const newExpiry = now + Math.max(60, expiresIn - 120) * 1000;
+        rejectedTokens.delete(freshToken);
+        const store = useAppStore.getState();
+        store.setGDriveTokens({
+          accessToken: freshToken,
+          refreshToken,
+          clientId,
+          clientSecret: clientSecret || undefined,
+          expiry: newExpiry,
+        });
+        void syncTokenToBackend(
+          freshToken,
+          refreshToken,
+          clientId,
+          clientSecret || undefined,
+          newExpiry
+        );
+        return { ok: true, accessToken: freshToken, expiry: newExpiry };
+      }
+      return { ok: false, errorCode: "missing_access_token", status: res.status };
+    }
+
+    const errData = await res.json().catch(() => ({}));
+    return {
+      ok: false,
+      errorCode: errData?.error,
+      errorDescription: errData?.error_description,
+      status: res.status,
+    };
+  } catch (e) {
+    console.warn("Direct OAuth refresh failed, trying backend fallback:", e);
+    return { ok: false, errorCode: "network_error" };
+  }
+}
+
+async function resolveFreshAccessToken(
+  forceRefresh: boolean,
+  currentToken: string | null,
+  expiry: number | null
+): Promise<string> {
   const store = useAppStore.getState();
   const now = Date.now();
+  const refreshToken = sanitizeCredentialValue(store.gdriveRefreshToken);
+  const clientId = sanitizeCredentialValue(store.gdriveClientId || DEFAULT_GDRIVE_CLIENT_ID);
+  const clientSecret = sanitizeCredentialValue(
+    store.gdriveClientSecret || DEFAULT_GDRIVE_CLIENT_SECRET
+  );
 
-  const currentToken = store.gdriveAccessToken;
-  const expiry = store.gdriveTokenExpiry;
-  const refreshToken = store.gdriveRefreshToken;
-  const clientId = store.gdriveClientId || DEFAULT_GDRIVE_CLIENT_ID;
-  const clientSecret = store.gdriveClientSecret || DEFAULT_GDRIVE_CLIENT_SECRET;
-
-  // 1. Return cached access token if still fresh (more than 60s remaining)
-  if (!forceRefresh && currentToken && (!expiry || expiry > now + 60000)) {
-    return currentToken;
-  }
+  let directRefreshInvalidGrant = false;
+  let triedDirectRefreshKey: string | null = null;
 
   // 2. Direct client-side refresh via Google OAuth endpoint if refresh token is available
   if (refreshToken && clientId) {
-    try {
-      const params = new URLSearchParams({
-        client_id: clientId,
-        refresh_token: refreshToken,
-        grant_type: "refresh_token",
-      });
-      if (clientSecret) {
-        params.append("client_secret", clientSecret);
-      }
-
-      const res = await fetch(OAUTH_TOKEN_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: params.toString(),
-      });
-
-      if (res.ok) {
-        const tokenData = await res.json();
-        if (tokenData.access_token) {
-          const expiresIn = Number(tokenData.expires_in || 3600);
-          const newExpiry = now + (expiresIn - 120) * 1000;
-          store.setGDriveTokens({
-            accessToken: tokenData.access_token,
-            expiry: newExpiry,
-          });
-          syncTokenToBackend(tokenData.access_token, refreshToken, clientId, clientSecret);
-          return tokenData.access_token;
-        }
-      }
-    } catch (e) {
-      console.warn("Direct OAuth refresh failed, trying backend fallback:", e);
+    triedDirectRefreshKey = `${refreshToken}:${clientId}:${clientSecret || ""}`;
+    const directRes = await requestDirectOAuthRefresh(refreshToken, clientId, clientSecret);
+    if (directRes.ok) {
+      return directRes.accessToken;
     }
+    if (directRes.errorCode === "invalid_grant") {
+      directRefreshInvalidGrant = true;
+    }
+    console.warn("Direct OAuth refresh failed, trying backend fallback:", directRes);
   }
 
-  // 3. Fallback: Check if backend holds active token and sync it to frontend storage once
-  const activeInstance = store.instances.find((i) => i.id === store.activeInstanceId) || store.instances[0];
+  // 3. Fallback: Check if backend holds active token / OAuth credentials and sync to frontend
+  const activeInstance =
+    store.instances.find((i) => i.id === store.activeInstanceId) || store.instances[0];
   if (activeInstance?.url) {
     try {
-      const backendUrl = `${activeInstance.url.replace(/\/+$/, "")}${activeInstance.apiPrefix || "/api/v1"}/drive/token`;
+      const querySuffix = forceRefresh ? "?force_refresh=true" : "";
+      const backendUrl = `${activeInstance.url.replace(/\/+$/, "")}${activeInstance.apiPrefix || "/api/v1"}/drive/token${querySuffix}`;
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 1500);
+      const timeoutId = setTimeout(() => controller.abort(), 4000);
       const backendRes = await fetch(backendUrl, {
         headers: { Accept: "application/json" },
         signal: controller.signal,
       }).finally(() => clearTimeout(timeoutId));
+
       if (backendRes.ok) {
         const data = await backendRes.json();
-        if (data.access_token) {
-          const expTime = data.expiry ? new Date(data.expiry).getTime() : now + 3500 * 1000;
+        const backendToken = sanitizeAccessToken(data.access_token);
+        const backendRefresh = sanitizeCredentialValue(data.refresh_token);
+        const backendClientId = sanitizeCredentialValue(data.client_id);
+        const backendClientSecret = sanitizeCredentialValue(data.client_secret);
+        const backendExpiry = parseTokenExpiry(data.expiry);
+
+        const effRefresh = backendRefresh || (directRefreshInvalidGrant ? null : refreshToken);
+        const effClientId = backendClientId || clientId;
+        const effClientSecret = backendClientSecret || clientSecret;
+
+        // Always persist newly learned client/refresh credentials from backend
+        if (backendRefresh || backendClientId || backendClientSecret) {
           store.setGDriveTokens({
-            accessToken: data.access_token,
-            refreshToken: data.refresh_token || refreshToken,
-            clientId: data.client_id || clientId,
-            clientSecret: data.client_secret || clientSecret,
+            refreshToken: effRefresh ?? undefined,
+            clientId: effClientId ?? undefined,
+            clientSecret: effClientSecret ?? undefined,
+          });
+        }
+
+        const isBackendTokenRejected =
+          !backendToken ||
+          rejectedTokens.has(backendToken) ||
+          (forceRefresh && currentToken !== null && backendToken === currentToken);
+        const isBackendTokenExpired =
+          backendExpiry !== null && backendExpiry <= now + 30000;
+
+        if (backendToken && !isBackendTokenRejected && !isBackendTokenExpired) {
+          const expTime = backendExpiry ?? now + 3500 * 1000;
+          store.setGDriveTokens({
+            accessToken: backendToken,
+            refreshToken: effRefresh ?? undefined,
+            clientId: effClientId ?? undefined,
+            clientSecret: effClientSecret ?? undefined,
             expiry: expTime,
           });
-          return data.access_token;
+          return backendToken;
+        }
+
+        // Self-healing: if backend returned a stale/expired/rejected access token alongside
+        // refresh credentials we haven't tried yet (e.g. client_secret or newer refresh_token),
+        // refresh directly against Google OAuth right now.
+        if (effRefresh && effClientId) {
+          const newKey = `${effRefresh}:${effClientId}:${effClientSecret || ""}`;
+          if (newKey !== triedDirectRefreshKey) {
+            const retryDirect = await requestDirectOAuthRefresh(
+              effRefresh,
+              effClientId,
+              effClientSecret
+            );
+            if (retryDirect.ok) {
+              return retryDirect.accessToken;
+            }
+            if (retryDirect.errorCode === "invalid_grant") {
+              directRefreshInvalidGrant = true;
+            }
+          }
         }
       }
     } catch {
@@ -175,16 +327,74 @@ export async function getValidAccessToken(forceRefresh = false): Promise<string>
     }
   }
 
-  // 4. If we have a current token even if close to expiry (and not recovering from 401), use it as last resort
-  if (!forceRefresh && currentToken) {
+  // 4. Last resort ONLY if token is not rejected and not already expired (within 60s buffer)
+  if (
+    !forceRefresh &&
+    currentToken &&
+    !rejectedTokens.has(currentToken) &&
+    (expiry === null || expiry > now)
+  ) {
     return currentToken;
   }
 
-  throw new GDriveApiError("Google Drive is not authenticated. Please connect your account.", 401);
+  // Clear dead credentials so auth state transitions cleanly to disconnected/reconnect
+  invalidateStoredAccessToken(directRefreshInvalidGrant);
+
+  throw new GDriveApiError(
+    "Google Drive authentication expired or credentials are invalid. Please reconnect your Google Drive account.",
+    401
+  );
 }
 
 /**
- * Execute an authenticated fetch to Google Drive API with automatic 401 retry
+ * Retrieve a valid Google Drive access token directly in the browser.
+ * Auto-refreshes if refresh token and credentials exist.
+ * Optionally synchronizes once from the backend if frontend state is uninitialized.
+ */
+export async function getValidAccessToken(
+  forceRefresh = false,
+  rejectedToken?: string | null
+): Promise<string> {
+  if (rejectedToken) {
+    markTokenRejected(rejectedToken);
+  }
+
+  const store = useAppStore.getState();
+  const now = Date.now();
+
+  const currentToken = sanitizeAccessToken(store.gdriveAccessToken);
+  const expiry = parseTokenExpiry(store.gdriveTokenExpiry);
+
+  // 1. Return cached access token if still fresh (more than 60s remaining) and not rejected
+  if (
+    !forceRefresh &&
+    currentToken &&
+    !rejectedTokens.has(currentToken) &&
+    (!expiry || expiry > now + 60000)
+  ) {
+    return currentToken;
+  }
+
+  if (inFlightRefresh) {
+    const sharedToken = await inFlightRefresh;
+    if (!rejectedTokens.has(sharedToken)) {
+      return sharedToken;
+    }
+  }
+
+  const refreshPromise = resolveFreshAccessToken(forceRefresh, currentToken, expiry);
+  inFlightRefresh = refreshPromise;
+  try {
+    return await refreshPromise;
+  } finally {
+    if (inFlightRefresh === refreshPromise) {
+      inFlightRefresh = null;
+    }
+  }
+}
+
+/**
+ * Execute an authenticated fetch to Google Drive API with automatic 401 refresh & retry
  */
 async function fetchGDriveApi<T>(
   endpoint: string,
@@ -201,15 +411,39 @@ async function fetchGDriveApi<T>(
 
   let res = await fetch(url, { ...options, headers });
 
-  // If 401 Unauthorized, refresh token and retry once
-  if (res.status === 401) {
+  // If 401 Unauthorized, mark token rejected, refresh, and retry (up to 2 times in case
+  // the first fallback synced a stale token along with valid refresh credentials).
+  for (let attempt = 0; attempt < 2 && res.status === 401; attempt++) {
+    markTokenRejected(token);
     try {
-      token = await getValidAccessToken(true);
+      const nextToken = await getValidAccessToken(true, token);
+      if (!nextToken || nextToken === token) {
+        break;
+      }
+      token = nextToken;
       headers.set("Authorization", `Bearer ${token}`);
       res = await fetch(url, { ...options, headers });
     } catch (refreshErr) {
-      throw new GDriveApiError("Google Drive authorization expired. Please reconnect.", 401, refreshErr);
+      if (refreshErr instanceof GDriveApiError) {
+        throw refreshErr;
+      }
+      throw new GDriveApiError(
+        "Google Drive authorization expired or invalid. Please reconnect your account.",
+        401,
+        refreshErr
+      );
     }
+  }
+
+  if (res.status === 401) {
+    markTokenRejected(token);
+    invalidateStoredAccessToken();
+    const errorBody = await res.json().catch(() => ({}));
+    throw new GDriveApiError(
+      "Google Drive authorization expired or invalid. Please reconnect your account.",
+      401,
+      errorBody
+    );
   }
 
   if (!res.ok) {
@@ -575,10 +809,20 @@ export async function directDownloadFile(
   });
 
   if (response.status === 401) {
-    token = await getValidAccessToken(true);
+    markTokenRejected(token);
+    token = await getValidAccessToken(true, token);
     response = await fetch(downloadUrl, {
       headers: { Authorization: `Bearer ${token}` },
     });
+  }
+
+  if (response.status === 401) {
+    markTokenRejected(token);
+    invalidateStoredAccessToken();
+    throw new GDriveApiError(
+      "Google Drive authorization expired or invalid. Please reconnect your account.",
+      401
+    );
   }
 
   if (!response.ok) {
@@ -666,15 +910,29 @@ export async function directExchangeAuthCode(
 
       if (res.ok) {
         const data = await res.json();
+        const freshToken = sanitizeAccessToken(data.access_token);
+        if (!freshToken) {
+          throw new Error("Google OAuth did not return a valid access token.");
+        }
         const expiresIn = Number(data.expires_in || 3600);
+        const expiryMs = Date.now() + Math.max(60, expiresIn - 120) * 1000;
+        clearRejectedGDriveTokens();
         store.setGDriveTokens({
-          accessToken: data.access_token,
+          accessToken: freshToken,
           refreshToken: data.refresh_token,
-          expiry: Date.now() + (expiresIn - 120) * 1000,
+          expiry: expiryMs,
         });
-        syncTokenToBackend(data.access_token, data.refresh_token, clientId, clientSecret);
+        void syncTokenToBackend(
+          freshToken,
+          data.refresh_token,
+          clientId,
+          clientSecret,
+          expiryMs
+        );
         return { success: true, message: "Google Drive authenticated successfully." };
       }
+      const errData = await res.json().catch(() => ({}));
+      console.warn("Direct code exchange rejected by Google, trying backend fallback:", errData);
     } catch (e) {
       console.warn("Direct code exchange failed, falling back to backend:", e);
     }
@@ -690,6 +948,7 @@ export async function directExchangeAuthCode(
       body: JSON.stringify({ code, redirect_uri: redirectUri }),
     });
     if (res.ok) {
+      clearRejectedGDriveTokens();
       // Auto-sync token to frontend storage
       await getValidAccessToken(true).catch(() => {});
       return { success: true, message: "Google Drive authenticated successfully." };
@@ -706,9 +965,9 @@ export async function directExchangeAuthCode(
  */
 export function directGetAuthUrl(redirectUri?: string): string {
   const store = useAppStore.getState();
-  const clientId =
-    store.gdriveClientId ||
-    DEFAULT_GDRIVE_CLIENT_ID;
+  const clientId = sanitizeCredentialValue(
+    store.gdriveClientId || DEFAULT_GDRIVE_CLIENT_ID
+  ) || "";
 
   const effectiveRedirect =
     redirectUri || (typeof window !== "undefined" ? `${window.location.origin}/drive` : "http://localhost:5173/drive");
@@ -726,6 +985,63 @@ export function directGetAuthUrl(redirectUri?: string): string {
 }
 
 /**
+ * Resolve Google OAuth authorization URL, falling back to the active backend
+ * when frontend build does not include a Google OAuth Client ID.
+ */
+export async function resolveDriveAuthUrl(redirectUri?: string): Promise<string> {
+  const store = useAppStore.getState();
+  const clientId = sanitizeCredentialValue(
+    store.gdriveClientId || DEFAULT_GDRIVE_CLIENT_ID
+  );
+  const effectiveRedirect =
+    redirectUri ||
+    (typeof window !== "undefined" ? `${window.location.origin}/drive` : "http://localhost:5173/drive");
+
+  if (clientId) {
+    return directGetAuthUrl(effectiveRedirect);
+  }
+
+  const activeInstance =
+    store.instances.find((i) => i.id === store.activeInstanceId) || store.instances[0];
+  if (activeInstance?.url) {
+    const params = new URLSearchParams({ redirect_uri: effectiveRedirect });
+    const backendUrl = `${activeInstance.url.replace(/\/+$/, "")}${activeInstance.apiPrefix || "/api/v1"}/drive/auth/url?${params.toString()}`;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 4000);
+    try {
+      const res = await fetch(backendUrl, {
+        headers: { Accept: "application/json" },
+        signal: controller.signal,
+      }).finally(() => clearTimeout(timeoutId));
+      if (res.ok) {
+        const data = await res.json();
+        const url = data.auth_url || data.url;
+        if (url) {
+          try {
+            const parsed = new URL(url);
+            const discoveredClientId = sanitizeCredentialValue(
+              parsed.searchParams.get("client_id")
+            );
+            if (discoveredClientId) {
+              store.setGDriveTokens({ clientId: discoveredClientId });
+            }
+          } catch {
+            // Ignore malformed URL parsing
+          }
+          return url;
+        }
+      }
+    } catch {
+      // Backend unreachable
+    }
+  }
+
+  throw new Error(
+    "Google OAuth Client ID is not configured. Add a Client ID in Drive Settings or ensure your backend server is online."
+  );
+}
+
+/**
  * Build same-origin Cloudflare Edge download proxy URL with optional fresh OAuth token.
  */
 export function buildEdgeDownloadUrl(
@@ -734,8 +1050,9 @@ export function buildEdgeDownloadUrl(
   token?: string | null
 ): string {
   const params = new URLSearchParams({ id: fileId, name: fileName });
-  if (token) {
-    params.set("token", token);
+  const cleanToken = sanitizeAccessToken(token);
+  if (cleanToken) {
+    params.set("token", cleanToken);
   }
   return `/download.aspx?${params.toString()}`;
 }
@@ -755,7 +1072,10 @@ export async function downloadDriveFile(
   try {
     let headRes = await fetch(edgeUrl, { method: "HEAD" });
     if (headRes.status === 401 || headRes.status === 502) {
-      token = await getValidAccessToken(true);
+      if (headRes.status === 401) {
+        markTokenRejected(token);
+      }
+      token = await getValidAccessToken(true, headRes.status === 401 ? token : undefined);
       edgeUrl = buildEdgeDownloadUrl(file.id, file.name, token);
       headRes = await fetch(edgeUrl, { method: "HEAD" });
     }
@@ -768,7 +1088,10 @@ export async function downloadDriveFile(
       document.body.removeChild(a);
       return "edge";
     }
-  } catch {
+  } catch (err) {
+    if (err instanceof GDriveApiError && err.status === 401) {
+      throw err;
+    }
     // Edge proxy unavailable (e.g. local Vite dev) -> fallback to direct API download
   }
 
@@ -777,9 +1100,50 @@ export async function downloadDriveFile(
 }
 
 /**
- * Test Google Drive connection directly
+ * Test Google Drive connection directly.
+ * When `overrideToken` is provided, tests that exact token without mutating appStore first.
  */
-export async function directTestConnection(): Promise<{ success: boolean; user: string; email: string }> {
+export async function directTestConnection(
+  overrideToken?: string
+): Promise<{ success: boolean; user: string; email: string }> {
+  if (overrideToken !== undefined) {
+    const cleanToken = sanitizeAccessToken(overrideToken);
+    if (!cleanToken) {
+      throw new GDriveApiError(
+        "Invalid access token format. Paste a valid Google OAuth 2 access token without spaces.",
+        401
+      );
+    }
+    const res = await fetch(`${GDRIVE_API_BASE}/about?fields=storageQuota,user`, {
+      headers: {
+        Authorization: `Bearer ${cleanToken}`,
+        Accept: "application/json",
+      },
+    });
+    if (!res.ok) {
+      const errorBody = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        throw new GDriveApiError(
+          "Invalid or expired Google Drive access token. Please use a fresh OAuth 2 access token or sign in via Google OAuth.",
+          401,
+          errorBody
+        );
+      }
+      const message =
+        errorBody?.error?.message ||
+        errorBody?.detail ||
+        `Google Drive API error (${res.status}): ${res.statusText}`;
+      throw new GDriveApiError(message, res.status, errorBody);
+    }
+    const data = await res.json();
+    const u = data.user || {};
+    return {
+      success: true,
+      user: u.displayName || "Google User",
+      email: u.emailAddress || "Connected",
+    };
+  }
+
   const quota = await directGetStorageQuota();
   return {
     success: true,

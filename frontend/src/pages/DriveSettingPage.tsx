@@ -15,7 +15,10 @@ import { UI_STRINGS } from "@/lib/strings";
 import {
   directTestConnection,
   getValidAccessToken,
+  clearRejectedGDriveTokens,
+  syncTokenToBackend,
 } from "@/api/gdriveDirect";
+import { sanitizeAccessToken } from "@/lib/gdriveToken";
 import {
   HardDrive,
   FolderOpen,
@@ -81,6 +84,7 @@ export function DriveSettingPage() {
 
   const handleLogout = async () => {
     try {
+      clearRejectedGDriveTokens();
       clearGDriveTokens();
       qc.invalidateQueries({ queryKey: ["drive-auth-status"] });
       qc.invalidateQueries({ queryKey: ["drive-storage"] });
@@ -103,13 +107,36 @@ export function DriveSettingPage() {
   };
 
   const handleSaveCredentials = () => {
+    const cleanToken = sanitizeAccessToken(tokenInput);
+    if (tokenInput.trim() && !cleanToken) {
+      toast.error("Invalid access token format. Paste a valid Google OAuth 2 access token.");
+      return;
+    }
+    const tokenChanged = cleanToken !== gdriveAccessToken;
+    const expiryMs = cleanToken
+      ? tokenChanged
+        ? Date.now() + 3500 * 1000
+        : useAppStore.getState().gdriveTokenExpiry ?? Date.now() + 3500 * 1000
+      : null;
+
+    clearRejectedGDriveTokens();
     setGDriveTokens({
-      accessToken: tokenInput.trim() || null,
+      accessToken: cleanToken,
       clientId: clientIdInput.trim() || null,
       clientSecret: clientSecretInput.trim() || null,
       refreshToken: refreshTokenInput.trim() || null,
-      expiry: tokenInput.trim() ? Date.now() + 3500 * 1000 : null,
+      expiry: expiryMs,
     });
+    if (cleanToken) {
+      setTokenInput(cleanToken);
+      void syncTokenToBackend(
+        cleanToken,
+        refreshTokenInput.trim() || undefined,
+        clientIdInput.trim() || undefined,
+        clientSecretInput.trim() || undefined,
+        expiryMs
+      );
+    }
     qc.invalidateQueries({ queryKey: ["drive-auth-status"] });
     qc.invalidateQueries({ queryKey: ["drive-storage"] });
     qc.invalidateQueries({ queryKey: ["drive-files"] });
@@ -132,10 +159,12 @@ export function DriveSettingPage() {
   const handleSyncFromServer = async () => {
     setSyncingFromServer(true);
     try {
+      clearRejectedGDriveTokens();
       const token = await getValidAccessToken(true);
       if (token) {
-        setTokenInput(token);
+        await directTestConnection();
         const store = useAppStore.getState();
+        if (store.gdriveAccessToken) setTokenInput(store.gdriveAccessToken);
         if (store.gdriveClientId) setClientIdInput(store.gdriveClientId);
         if (store.gdriveClientSecret) setClientSecretInput(store.gdriveClientSecret);
         if (store.gdriveRefreshToken) setRefreshTokenInput(store.gdriveRefreshToken);
