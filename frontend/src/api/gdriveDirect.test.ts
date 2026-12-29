@@ -13,6 +13,8 @@ import {
   directTestConnection,
   buildEdgeDownloadUrl,
   downloadDriveFile,
+  directDownloadFile,
+  syncSessionToEdgeWorker,
   clearRejectedGDriveTokens,
   resolveDriveAuthUrl,
   GDriveApiError,
@@ -597,5 +599,149 @@ describe("gdriveDirect", () => {
     expect(useAppStore.getState().gdriveClientId).toBe(
       "server-client-id.apps.googleusercontent.com"
     );
+  });
+
+  it("syncs OAuth refresh session to /api/edge/session and retries Edge HEAD probe on 504", async () => {
+    const mockClick = vi.fn();
+    const fakeAnchor = { href: "", download: "", click: mockClick };
+    const origDocument = globalThis.document;
+    (globalThis as any).document = {
+      createElement: vi.fn(() => fakeAnchor),
+      body: {
+        appendChild: vi.fn(),
+        removeChild: vi.fn(),
+      },
+    };
+
+    let headAttempts = 0;
+    let sessionSyncCalls = 0;
+
+    globalThis.fetch = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url === "/api/edge/session" && init?.method === "POST") {
+        sessionSyncCalls++;
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: new Headers({ "Content-Type": "application/json" }),
+          json: async () => ({ ok: true, hasRefreshCreds: true }),
+        });
+      }
+      if (url === "https://oauth2.googleapis.com/token") {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ access_token: "ya29.recovered-after-504", expires_in: 3600 }),
+        });
+      }
+      if (String(url).includes("/drive/sync-token")) {
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ success: true }) });
+      }
+      if (String(url).startsWith("/download.aspx") && init?.method === "HEAD") {
+        headAttempts++;
+        if (headAttempts === 1) {
+          return Promise.resolve({
+            ok: false,
+            status: 504,
+            headers: new Headers(),
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: new Headers({
+            "X-Accelerated-By": "Cloudflare Workers Edge (GDI Proxy)",
+          }),
+        });
+      }
+      return Promise.reject(new Error(`Unexpected URL: ${url}`));
+    });
+
+    try {
+      const synced = await syncSessionToEdgeWorker();
+      expect(synced).toBe(true);
+
+      const mode = await downloadDriveFile({
+        id: "big-iso-504",
+        name: "filebig.iso",
+        mimeType: "application/x-iso9660-image",
+      });
+      expect(mode).toBe("edge");
+      expect(headAttempts).toBe(2);
+      expect(sessionSyncCalls).toBeGreaterThanOrEqual(2);
+      expect(fakeAnchor.href).toContain("token=ya29.recovered-after-504");
+    } finally {
+      (globalThis as any).document = origDocument;
+    }
+  });
+
+  it("resumes directDownloadFile using Range header when stream disconnects mid-transfer", async () => {
+    const mockClick = vi.fn();
+    const fakeAnchor = { href: "", download: "", click: mockClick };
+    const origDocument = globalThis.document;
+    const origCreateObjectUrl = URL.createObjectURL;
+    const origRevokeObjectUrl = URL.revokeObjectURL;
+
+    let capturedBlob: Blob | null = null;
+    (globalThis as any).document = {
+      createElement: vi.fn(() => fakeAnchor),
+      body: {
+        appendChild: vi.fn(),
+        removeChild: vi.fn(),
+      },
+    };
+    URL.createObjectURL = vi.fn((b: Blob) => {
+      capturedBlob = b;
+      return "blob:resumed";
+    });
+    URL.revokeObjectURL = vi.fn();
+
+    const part1 = new Uint8Array([1, 2, 3, 4]);
+    const part2 = new Uint8Array([5, 6, 7, 8]);
+    let calls = 0;
+
+    globalThis.fetch = vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
+      calls++;
+      const headers = new Headers(init?.headers || {});
+      if (calls === 1) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(part1);
+            controller.close(); // Premature EOF after 4 of 8 bytes
+          },
+        });
+        return Promise.resolve(
+          new Response(stream, {
+            status: 200,
+            headers: { "Content-Length": "8" },
+          })
+        );
+      }
+      expect(headers.get("Range")).toBe("bytes=4-");
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(part2);
+          controller.close();
+        },
+      });
+      return Promise.resolve(
+        new Response(stream, {
+          status: 206,
+          headers: { "Content-Range": "bytes 4-7/8", "Content-Length": "4" },
+        })
+      );
+    });
+
+    try {
+      await directDownloadFile("file-resumable", "chunked.bin", "application/octet-stream");
+      expect(calls).toBe(2);
+      expect(mockClick).toHaveBeenCalledTimes(1);
+      expect(capturedBlob).not.toBeNull();
+      const buf = new Uint8Array(await capturedBlob!.arrayBuffer());
+      expect(Array.from(buf)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    } finally {
+      (globalThis as any).document = origDocument;
+      URL.createObjectURL = origCreateObjectUrl;
+      URL.revokeObjectURL = origRevokeObjectUrl;
+    }
   });
 });

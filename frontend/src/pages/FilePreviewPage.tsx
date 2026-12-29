@@ -6,7 +6,12 @@ import {
   useDriveAuthStatus,
   useDeleteDriveFile,
 } from "@/hooks/useDrive";
-import { buildEdgeDownloadUrl, downloadDriveFile } from "@/api/gdriveDirect";
+import {
+  buildEdgeDownloadUrl,
+  downloadDriveFile,
+  getValidAccessToken,
+  syncSessionToEdgeWorker,
+} from "@/api/gdriveDirect";
 import { formatBytes, formatCompactDate } from "@/lib/utils";
 import { UI_STRINGS } from "@/lib/strings";
 import { Skeleton, Badge } from "@/components/ui";
@@ -184,10 +189,31 @@ export function FilePreviewPage() {
 
   // Cloudflare Edge Proxy Download URL: /download.aspx?id=:id&name=:name
   const gdriveToken = useAppStore((s) => s.gdriveAccessToken);
-  const tokenParam = gdriveToken ? `&token=${encodeURIComponent(gdriveToken)}` : "";
+  const [freshToken, setFreshToken] = useState<string | null>(null);
+  const activeToken = freshToken || gdriveToken;
+  const tokenParam = activeToken ? `&token=${encodeURIComponent(activeToken)}` : "";
+
+  // Proactively ensure a fresh OAuth token & sync Edge Worker session cookie when opening preview
+  useEffect(() => {
+    if (!fileId || !authStatus?.authenticated) return;
+    let cancelled = false;
+    getValidAccessToken()
+      .then((tok) => {
+        if (!cancelled && tok) {
+          setFreshToken(tok);
+          void syncSessionToEdgeWorker({ accessToken: tok });
+        }
+      })
+      .catch(() => {
+        // Fallback to existing store token if offline
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [fileId, authStatus?.authenticated]);
 
   const proxyDownloadUrl = fileId
-    ? buildEdgeDownloadUrl(fileId, displayName, gdriveToken)
+    ? buildEdgeDownloadUrl(fileId, displayName, activeToken)
     : `/download.aspx?name=${encodeURIComponent(displayName)}`;
   const fullDownloadUrl =
     typeof window !== "undefined"
@@ -245,18 +271,58 @@ export function FilePreviewPage() {
     setTimeout(() => setCopiedLink(false), 2000);
   };
 
-  const handleCopyDownloadUrl = () => {
-    navigator.clipboard.writeText(fullDownloadUrl);
+  const handleCopyDownloadUrl = async () => {
+    let urlToCopy = fullDownloadUrl;
+    if (fileId) {
+      try {
+        const latest = await getValidAccessToken();
+        setFreshToken(latest);
+        void syncSessionToEdgeWorker({ accessToken: latest });
+        const freshRel = buildEdgeDownloadUrl(fileId, displayName, latest);
+        urlToCopy =
+          typeof window !== "undefined"
+            ? new URL(freshRel, window.location.origin).href
+            : freshRel;
+      } catch {
+        // Keep current fullDownloadUrl
+      }
+    }
+    navigator.clipboard.writeText(urlToCopy);
     setCopiedDownloadUrl(true);
     toast.success(S.directDownloadUrlCopied);
     setTimeout(() => setCopiedDownloadUrl(false), 2000);
   };
 
-  const handleCopyStreamUrl = () => {
-    navigator.clipboard.writeText(fullStreamUrl);
+  const handleCopyStreamUrl = async () => {
+    let urlToCopy = fullStreamUrl;
+    if (fileId) {
+      try {
+        const latest = await getValidAccessToken();
+        setFreshToken(latest);
+        void syncSessionToEdgeWorker({ accessToken: latest });
+        const freshRel = `/file/${fileId}/${encodeURIComponent(displayName)}?inline=true&token=${encodeURIComponent(latest)}`;
+        urlToCopy =
+          typeof window !== "undefined"
+            ? new URL(freshRel, window.location.origin).href
+            : freshRel;
+      } catch {
+        // Keep current fullStreamUrl
+      }
+    }
+    navigator.clipboard.writeText(urlToCopy);
     setCopiedStreamUrl(true);
     toast.success("Stream URL disalin (siap untuk VLC / MPV)");
     setTimeout(() => setCopiedStreamUrl(false), 2000);
+  };
+
+  const handleVideoRetry = async () => {
+    try {
+      const latest = await getValidAccessToken(true);
+      setFreshToken(latest);
+      await syncSessionToEdgeWorker({ accessToken: latest });
+    } catch {
+      // Allow player reload even if refresh fails
+    }
   };
 
   const handleCopyFileId = () => {
@@ -419,6 +485,7 @@ export function FilePreviewPage() {
             mimeType={file.mimeType}
             onDownload={handleTriggerDownload}
             onCopyStreamUrl={handleCopyStreamUrl}
+            onRetry={handleVideoRetry}
             copiedStreamUrl={copiedStreamUrl}
           />
         )}

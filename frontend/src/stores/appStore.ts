@@ -12,7 +12,7 @@ const DEFAULT_INSTANCES: Instance[] = [
   {
     id: "default-vps",
     name: "Production VPS (NYC)",
-    url: "https://keen-shore.nyc.boxd.sh",
+    url: "https://safe-flax.nyc.boxd.sh",
     apiPrefix: "/api/v1",
     color: "#6366f1",
   },
@@ -136,10 +136,14 @@ function sanitizeInstances(instances: Instance[]): Instance[] {
   }
   return instances.map((inst) => {
     // If instance points to decommissioned boxd host, update to current production VPS
-    if (inst.url?.includes("mild-leaf") || inst.id === "default-vps") {
+    if (
+      inst.url?.includes("mild-leaf") ||
+      inst.url?.includes("keen-shore") ||
+      inst.id === "default-vps"
+    ) {
       return {
         ...inst,
-        url: "https://keen-shore.nyc.boxd.sh",
+        url: "https://safe-flax.nyc.boxd.sh",
         name: inst.name || "Production VPS (NYC)",
       };
     }

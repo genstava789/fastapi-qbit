@@ -1,7 +1,7 @@
 import os
 from typing import List, Optional
 
-from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile, status
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.responses import StreamingResponse
 
 from app.schemas.gdrive import (
@@ -579,37 +579,100 @@ def get_drive_access_token(
         )
 
 
-@router.get(
+@router.api_route(
     "/stream/{file_id}",
+    methods=["GET", "HEAD"],
     summary="Stream File Content",
-    description="Stream file directly from Google Drive API with Range header support.",
+    description="Stream file directly from Google Drive API with Range, If-Range, and ETag resume support.",
 )
 def stream_file_content(file_id: str, request: Request):
+    from datetime import datetime, timezone
+    from email.utils import format_datetime, parsedate_to_datetime
+    from urllib.parse import quote
+
     try:
         meta = gdrive_service.get_file_metadata(file_id)
+        filename = meta.get("name", "download")
+        mime_type = meta.get("mimeType") or "application/octet-stream"
+        file_size = meta.get("size")
+        etag = f'"{meta["md5Checksum"]}"' if meta.get("md5Checksum") else None
+
+        last_modified = None
+        if meta.get("modifiedTime"):
+            try:
+                mod_str = str(meta["modifiedTime"]).strip()
+                if mod_str.endswith("Z"):
+                    mod_str = mod_str[:-1] + "+00:00"
+                mod_dt = datetime.fromisoformat(mod_str)
+                if mod_dt.tzinfo is None:
+                    mod_dt = mod_dt.replace(tzinfo=timezone.utc)
+                last_modified = format_datetime(mod_dt.astimezone(timezone.utc), usegmt=True)
+            except Exception:
+                last_modified = None
+
+        safe_filename = quote(filename)
+        clean_ascii = "".join(c if 32 <= ord(c) <= 126 and c not in '"\\;' else "_" for c in filename)
+        base_headers = {
+            "Content-Disposition": f'attachment; filename="{clean_ascii}"; filename*=UTF-8\'\'{safe_filename}',
+            "Content-Type": mime_type,
+            "Accept-Ranges": "bytes",
+            "Cache-Control": "private, no-transform",
+            "Vary": "Range",
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges, Content-Disposition, Content-Type, ETag, Last-Modified",
+        }
+        if etag:
+            base_headers["ETag"] = etag
+        if last_modified:
+            base_headers["Last-Modified"] = last_modified
+
+        # Fast-path HEAD requests without opening an upstream media download stream
+        if request.method == "HEAD":
+            if file_size is not None:
+                base_headers["Content-Length"] = str(file_size)
+            return Response(status_code=200, headers=base_headers, media_type=mime_type)
+
         range_header = request.headers.get("Range")
+        if_range = request.headers.get("If-Range")
+        if range_header and if_range:
+            if_range_val = if_range.strip()
+            if if_range_val.startswith('"') or if_range_val.startswith("W/"):
+                if if_range_val.startswith("W/") or not etag or if_range_val != etag:
+                    range_header = None
+            elif last_modified:
+                try:
+                    req_dt = parsedate_to_datetime(if_range_val)
+                    res_dt = parsedate_to_datetime(last_modified)
+                    if int(req_dt.timestamp()) != int(res_dt.timestamp()):
+                        range_header = None
+                except Exception:
+                    range_header = None
+            else:
+                range_header = None
+
         resp = gdrive_service.open_download_stream(file_id, range_header=range_header)
+
+        if resp.status_code == 416:
+            cr = resp.headers.get("Content-Range") or (f"bytes */{file_size}" if file_size is not None else None)
+            resp.close()
+            if cr:
+                base_headers["Content-Range"] = cr
+            return Response(status_code=416, headers=base_headers)
 
         if resp.status_code >= 400:
             error_body = resp.text
+            status_err = resp.status_code
+            resp.close()
             raise HTTPException(
-                status_code=resp.status_code,
-                detail=f"Google Drive streaming error ({resp.status_code}): {error_body[:500]}",
+                status_code=status_err,
+                detail=f"Google Drive streaming error ({status_err}): {error_body[:500]}",
             )
 
-        filename = meta.get("name", "download")
-        mime_type = meta.get("mimeType") or "application/octet-stream"
-
-        from urllib.parse import quote
-        safe_filename = quote(filename)
-        response_headers = {
-            "Content-Disposition": f'attachment; filename="{filename}"; filename*=UTF-8\'\'{safe_filename}',
-            "Content-Type": mime_type,
-            "Accept-Ranges": "bytes",
-            "Access-Control-Allow-Origin": "*",
-        }
+        response_headers = dict(base_headers)
         if "Content-Length" in resp.headers:
             response_headers["Content-Length"] = resp.headers["Content-Length"]
+        elif resp.status_code == 200 and file_size is not None:
+            response_headers["Content-Length"] = str(file_size)
         if "Content-Range" in resp.headers:
             response_headers["Content-Range"] = resp.headers["Content-Range"]
 

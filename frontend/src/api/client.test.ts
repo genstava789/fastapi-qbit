@@ -9,7 +9,7 @@ vi.mock("axios", () => {
     put: vi.fn(),
     delete: vi.fn(),
     patch: vi.fn(),
-    defaults: { baseURL: "https://keen-shore.nyc.boxd.sh/api/v1" },
+    defaults: { baseURL: "https://safe-flax.nyc.boxd.sh/api/v1" },
   };
   return {
     default: {
@@ -24,13 +24,13 @@ describe("QbitApi client", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    api = new QbitApi("https://keen-shore.nyc.boxd.sh", "/api/v1");
+    api = new QbitApi("https://safe-flax.nyc.boxd.sh", "/api/v1");
     mockClient = (axios.create as any).mock.results[0].value;
   });
 
   it("constructs export torrent URL properly", () => {
     expect(api.getExportUrl("abc123")).toBe(
-      "https://keen-shore.nyc.boxd.sh/api/v1/torrents/abc123/export"
+      "https://safe-flax.nyc.boxd.sh/api/v1/torrents/abc123/export"
     );
   });
 
@@ -212,7 +212,7 @@ describe("DriveApi client", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    driveApi = new DriveApi("https://keen-shore.nyc.boxd.sh", "/api/v1");
+    driveApi = new DriveApi("https://safe-flax.nyc.boxd.sh", "/api/v1");
     mockClient = (axios.create as any).mock.results[0].value;
   });
 
@@ -295,7 +295,7 @@ describe("RcloneApi client", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    rcloneApi = new RcloneApi("https://keen-shore.nyc.boxd.sh", "/api/v1");
+    rcloneApi = new RcloneApi("https://safe-flax.nyc.boxd.sh", "/api/v1");
     mockClient = (axios.create as any).mock.results[0].value;
   });
 
@@ -328,7 +328,7 @@ describe("RcloneApi client", () => {
     expect(listRes.remote).toBe("gdrive");
 
     expect(rcloneApi.getDownloadUrl("gdrive", "Movies/ubuntu.iso")).toBe(
-      "https://keen-shore.nyc.boxd.sh/api/v1/rclone/download?remote=gdrive&path=Movies%2Fubuntu.iso"
+      "https://safe-flax.nyc.boxd.sh/api/v1/rclone/download?remote=gdrive&path=Movies%2Fubuntu.iso"
     );
 
     mockClient.get.mockResolvedValueOnce({

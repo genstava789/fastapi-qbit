@@ -24,7 +24,7 @@ describe("useAppStore", () => {
         {
           id: "default-vps",
           name: "Production VPS (NYC)",
-          url: "https://keen-shore.nyc.boxd.sh",
+          url: "https://safe-flax.nyc.boxd.sh",
           apiPrefix: "/api/v1",
           color: "#6366f1",
         },

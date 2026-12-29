@@ -321,5 +321,75 @@ def test_gdrive_get_credentials_refreshes_legacy_token_without_expiry(tmp_path, 
     assert len(refreshed_calls) == 2
 
 
+@pytest.mark.anyio
+async def test_gdrive_stream_supports_head_etag_and_if_range(monkeypatch):
+    from app.services.gdrive_service import gdrive_service
+
+    monkeypatch.setattr(
+        gdrive_service,
+        "get_file_metadata",
+        lambda file_id: {
+            "id": file_id,
+            "name": "filebig.iso",
+            "mimeType": "application/x-iso9660-image",
+            "size": 1024,
+            "md5Checksum": "deadbeef1234",
+            "modifiedTime": "2026-12-01T10:00:00Z",
+        },
+    )
+
+    seen_ranges = []
+
+    class _FakeResp:
+        def __init__(self, range_header):
+            self.status_code = 206 if range_header else 200
+            self.headers = (
+                {"Content-Length": "512", "Content-Range": "bytes 512-1023/1024"}
+                if range_header
+                else {"Content-Length": "1024"}
+            )
+            self._data = b"x" * (512 if range_header else 1024)
+
+        def iter_content(self, chunk_size=1024):
+            yield self._data
+
+        def close(self):
+            pass
+
+    def fake_open_stream(file_id, range_header=None, **kwargs):
+        seen_ranges.append(range_header)
+        return _FakeResp(range_header)
+
+    monkeypatch.setattr(gdrive_service, "open_download_stream", fake_open_stream)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        # HEAD fast-path returns ETag, Last-Modified, Content-Length, Accept-Ranges without streaming
+        head_resp = await client.head("/api/v1/drive/stream/file_big_1")
+        assert head_resp.status_code == 200
+        assert head_resp.headers["etag"] == '"deadbeef1234"'
+        assert head_resp.headers["accept-ranges"] == "bytes"
+        assert head_resp.headers["content-length"] == "1024"
+        assert head_resp.headers["cache-control"] == "private, no-transform"
+        assert len(seen_ranges) == 0
+
+        # Matching If-Range honors Range -> 206
+        ok_range = await client.get(
+            "/api/v1/drive/stream/file_big_1",
+            headers={"Range": "bytes=512-", "If-Range": '"deadbeef1234"'},
+        )
+        assert ok_range.status_code == 206
+        assert seen_ranges[-1] == "bytes=512-"
+
+        # Mismatched If-Range drops Range -> 200 full file
+        bad_range = await client.get(
+            "/api/v1/drive/stream/file_big_1",
+            headers={"Range": "bytes=512-", "If-Range": '"stale-etag"'},
+        )
+        assert bad_range.status_code == 200
+        assert seen_ranges[-1] is None
+
+
+
 
 

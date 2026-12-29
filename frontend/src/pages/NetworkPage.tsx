@@ -36,7 +36,7 @@ export function NetworkPage() {
   const [targets, setTargets] = useState<ConnectivityResult[]>([
     {
       name: "Active API Backend",
-      host: instance?.url || "https://keen-shore.nyc.boxd.sh",
+      host: instance?.url || "https://safe-flax.nyc.boxd.sh",
       status: "idle",
     },
     {
@@ -89,7 +89,7 @@ export function NetworkPage() {
 
   const runConnectivityChecks = async () => {
     setConnChecking(true);
-    const activeUrl = instance?.url || "https://keen-shore.nyc.boxd.sh";
+    const activeUrl = instance?.url || "https://safe-flax.nyc.boxd.sh";
     const apiPrefix = instance?.apiPrefix || "/api/v1";
 
     const list = [

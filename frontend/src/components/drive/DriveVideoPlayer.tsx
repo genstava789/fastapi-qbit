@@ -10,6 +10,7 @@ interface DriveVideoPlayerProps {
   mimeType?: string;
   onDownload?: () => void;
   onCopyStreamUrl?: () => void;
+  onRetry?: () => Promise<void> | void;
   copiedStreamUrl?: boolean;
 }
 
@@ -70,6 +71,7 @@ export function DriveVideoPlayer({
   mimeType,
   onDownload,
   onCopyStreamUrl,
+  onRetry,
   copiedStreamUrl = false,
 }: DriveVideoPlayerProps) {
   const [reloadKey, setReloadKey] = useState(0);
@@ -84,8 +86,11 @@ export function DriveVideoPlayer({
     );
   }, []);
 
-  const handleRetry = () => {
+  const handleRetry = async () => {
     setMediaError(null);
+    if (onRetry) {
+      await onRetry();
+    }
     setReloadKey((k) => k + 1);
   };
 

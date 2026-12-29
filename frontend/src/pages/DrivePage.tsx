@@ -9,7 +9,12 @@ import {
   useRenameDriveFile,
   useBatchDeleteDriveFiles,
 } from "@/hooks/useDrive";
-import { directExchangeAuthCode, downloadDriveFile, directGetFileMeta } from "@/api/gdriveDirect";
+import {
+  directExchangeAuthCode,
+  downloadDriveFile,
+  directGetFileMeta,
+  syncSessionToEdgeWorker,
+} from "@/api/gdriveDirect";
 import { isGDriveAuthError } from "@/lib/gdriveToken";
 import { useQueryClient } from "@tanstack/react-query";
 import { useHealth } from "@/hooks/useTorrents";
@@ -179,6 +184,13 @@ export function DrivePage() {
 
   const { data: authStatus, isLoading: authLoading } = useDriveAuthStatus();
   const isAuthenticated = !!authStatus?.authenticated;
+
+  // Keep same-origin Cloudflare Edge Worker session hydrated so long-paused large downloads
+  // can automatically refresh expired tokens & resume seamlessly without backend timeout.
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    void syncSessionToEdgeWorker();
+  }, [isAuthenticated]);
 
   // Deep-link ?file=<fileId> from Torrent "Open File" -> open folder or highlight file directly in /drive
   useEffect(() => {

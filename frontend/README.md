@@ -3,7 +3,7 @@
 Frontend modern berbasis **React + TypeScript + Vite + Tailwind CSS v4** untuk mengelola backend [FastAPI qBittorrent API](../README.md), dioptimalkan untuk berjalan di **Cloudflare Workers Static Assets** (Free Tier).
 
 - **Live Deployment**: https://qbit-ui.storage03.workers.dev
-- **Default Backend**: `https://mild-leaf.nyc.boxd.sh/api/v1`
+- **Default Backend**: `https://safe-flax.nyc.boxd.sh/api/v1`
 
 ## Fitur
 

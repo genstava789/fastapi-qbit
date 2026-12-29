@@ -17,6 +17,8 @@ import {
   getValidAccessToken,
   clearRejectedGDriveTokens,
   syncTokenToBackend,
+  syncSessionToEdgeWorker,
+  clearEdgeWorkerSession,
 } from "@/api/gdriveDirect";
 import { sanitizeAccessToken } from "@/lib/gdriveToken";
 import {
@@ -86,6 +88,7 @@ export function DriveSettingPage() {
     try {
       clearRejectedGDriveTokens();
       clearGDriveTokens();
+      void clearEdgeWorkerSession();
       qc.invalidateQueries({ queryKey: ["drive-auth-status"] });
       qc.invalidateQueries({ queryKey: ["drive-storage"] });
       qc.invalidateQueries({ queryKey: ["drive-files"] });
@@ -136,6 +139,12 @@ export function DriveSettingPage() {
         clientSecretInput.trim() || undefined,
         expiryMs
       );
+    } else {
+      void syncSessionToEdgeWorker({
+        refreshToken: refreshTokenInput.trim() || undefined,
+        clientId: clientIdInput.trim() || undefined,
+        clientSecret: clientSecretInput.trim() || undefined,
+      });
     }
     qc.invalidateQueries({ queryKey: ["drive-auth-status"] });
     qc.invalidateQueries({ queryKey: ["drive-storage"] });
@@ -168,6 +177,7 @@ export function DriveSettingPage() {
         if (store.gdriveClientId) setClientIdInput(store.gdriveClientId);
         if (store.gdriveClientSecret) setClientSecretInput(store.gdriveClientSecret);
         if (store.gdriveRefreshToken) setRefreshTokenInput(store.gdriveRefreshToken);
+        void syncSessionToEdgeWorker();
         toast.success("Successfully synchronized token from server!");
         qc.invalidateQueries({ queryKey: ["drive-auth-status"] });
         qc.invalidateQueries({ queryKey: ["drive-storage"] });

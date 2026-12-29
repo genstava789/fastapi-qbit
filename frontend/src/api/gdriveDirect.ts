@@ -105,6 +105,85 @@ function invalidateStoredAccessToken(clearRefreshToken = false): void {
 }
 
 /**
+ * Synchronize Google Drive OAuth session to the same-origin Cloudflare Worker (/api/edge/session)
+ * so the Worker seals refresh credentials into an AES-256-GCM HttpOnly cookie & isolate cache.
+ * This allows paused large downloads to resume seamlessly hours later even after Worker cold-start
+ * or when the VPS backend is offline.
+ */
+export async function syncSessionToEdgeWorker(overrides?: {
+  accessToken?: string | null;
+  refreshToken?: string | null;
+  clientId?: string | null;
+  clientSecret?: string | null;
+  expiry?: number | null;
+  backendUrl?: string | null;
+}): Promise<boolean> {
+  try {
+    const store = useAppStore.getState();
+    const accessToken =
+      sanitizeAccessToken(overrides?.accessToken ?? store.gdriveAccessToken) || undefined;
+    const refreshToken =
+      sanitizeCredentialValue(overrides?.refreshToken ?? store.gdriveRefreshToken) || undefined;
+    const clientId =
+      sanitizeCredentialValue(
+        overrides?.clientId ?? store.gdriveClientId ?? DEFAULT_GDRIVE_CLIENT_ID
+      ) || undefined;
+    const clientSecret =
+      sanitizeCredentialValue(
+        overrides?.clientSecret ?? store.gdriveClientSecret ?? DEFAULT_GDRIVE_CLIENT_SECRET
+      ) || undefined;
+    const expiry = parseTokenExpiry(overrides?.expiry ?? store.gdriveTokenExpiry);
+    const activeInstance =
+      store.instances.find((i) => i.id === store.activeInstanceId) || store.instances[0];
+    const backendUrl =
+      sanitizeCredentialValue(overrides?.backendUrl ?? activeInstance?.url) || undefined;
+
+    if (!accessToken && !(refreshToken && clientId)) {
+      return false;
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 6000);
+    const res = await fetch("/api/edge/session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      credentials: "same-origin",
+      signal: controller.signal,
+      body: JSON.stringify({
+        accessToken,
+        refreshToken,
+        clientId,
+        clientSecret,
+        expiry: expiry ? new Date(expiry).toISOString() : undefined,
+        backendUrl,
+      }),
+    }).finally(() => clearTimeout(timeoutId));
+
+    return Boolean(res.ok && res.headers?.get("Content-Type")?.includes("application/json"));
+  } catch {
+    // Non-fatal: e.g. local Vite dev without Cloudflare Worker
+    return false;
+  }
+}
+
+/**
+ * Clear the same-origin Cloudflare Worker Edge session cookie & memory cache on logout.
+ */
+export async function clearEdgeWorkerSession(): Promise<void> {
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 4000);
+    await fetch("/api/edge/session", {
+      method: "DELETE",
+      credentials: "same-origin",
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timeoutId));
+  } catch {
+    // Non-fatal when Worker isn't mounted (local Vite dev)
+  }
+}
+
+/**
  * Synchronize Google Drive OAuth tokens to active backend so server-side operations
  * (e.g. Copy to Local Server) have access without prompting for auth again.
  */
@@ -115,16 +194,26 @@ export async function syncTokenToBackend(
   clientSecret?: string,
   expiryMs?: number | null
 ): Promise<void> {
+  const cleanToken = sanitizeAccessToken(accessToken);
+  if (!cleanToken) return;
+  const store = useAppStore.getState();
+  const resolvedExpiry = parseTokenExpiry(expiryMs ?? store.gdriveTokenExpiry);
+
+  // Also keep same-origin Cloudflare Edge Worker session synchronized for resilient long-pause resume
+  void syncSessionToEdgeWorker({
+    accessToken: cleanToken,
+    refreshToken,
+    clientId,
+    clientSecret,
+    expiry: resolvedExpiry,
+  });
+
   try {
-    const cleanToken = sanitizeAccessToken(accessToken);
-    if (!cleanToken) return;
-    const store = useAppStore.getState();
     const activeInstance = store.instances.find((i) => i.id === store.activeInstanceId) || store.instances[0];
     if (!activeInstance?.url) return;
     const url = `${activeInstance.url.replace(/\/+$/, "")}${activeInstance.apiPrefix || "/api/v1"}/drive/sync-token`;
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 2000);
-    const resolvedExpiry = parseTokenExpiry(expiryMs ?? store.gdriveTokenExpiry);
+    const timeoutId = setTimeout(() => controller.abort(), 8000);
     await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -256,7 +345,7 @@ async function resolveFreshAccessToken(
       const querySuffix = forceRefresh ? "?force_refresh=true" : "";
       const backendUrl = `${activeInstance.url.replace(/\/+$/, "")}${activeInstance.apiPrefix || "/api/v1"}/drive/token${querySuffix}`;
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 4000);
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
       const backendRes = await fetch(backendUrl, {
         headers: { Accept: "application/json" },
         signal: controller.signal,
@@ -298,6 +387,14 @@ async function resolveFreshAccessToken(
             clientId: effClientId ?? undefined,
             clientSecret: effClientSecret ?? undefined,
             expiry: expTime,
+          });
+          void syncSessionToEdgeWorker({
+            accessToken: backendToken,
+            refreshToken: effRefresh,
+            clientId: effClientId,
+            clientSecret: effClientSecret,
+            expiry: expTime,
+            backendUrl: activeInstance.url,
           });
           return backendToken;
         }
@@ -779,7 +876,8 @@ export async function directEmptyTrash(): Promise<{ success: boolean; message: s
 }
 
 /**
- * Download a file directly from Google Drive API to user's device
+ * Download a file directly from Google Drive API to user's device.
+ * Supports automatic Range-based resumption & token refresh if the stream disconnects mid-transfer.
  */
 export async function directDownloadFile(
   fileId: string,
@@ -804,26 +902,30 @@ export async function directDownloadFile(
   };
 
   const downloadUrl = buildDownloadUrl();
-  let response = await fetch(downloadUrl, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
+  const openFetch = async (rangeStart?: number) => {
+    const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+    if (rangeStart !== undefined && rangeStart > 0) {
+      headers["Range"] = `bytes=${rangeStart}-`;
+    }
+    let res = await fetch(downloadUrl, { headers });
+    if (res.status === 401) {
+      markTokenRejected(token);
+      token = await getValidAccessToken(true, token);
+      headers["Authorization"] = `Bearer ${token}`;
+      res = await fetch(downloadUrl, { headers });
+    }
+    if (res.status === 401) {
+      markTokenRejected(token);
+      invalidateStoredAccessToken();
+      throw new GDriveApiError(
+        "Google Drive authorization expired or invalid. Please reconnect your account.",
+        401
+      );
+    }
+    return res;
+  };
 
-  if (response.status === 401) {
-    markTokenRejected(token);
-    token = await getValidAccessToken(true, token);
-    response = await fetch(downloadUrl, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-  }
-
-  if (response.status === 401) {
-    markTokenRejected(token);
-    invalidateStoredAccessToken();
-    throw new GDriveApiError(
-      "Google Drive authorization expired or invalid. Please reconnect your account.",
-      401
-    );
-  }
+  let response = await openFetch();
 
   if (!response.ok) {
     const errText = await response.text().catch(() => "");
@@ -835,34 +937,59 @@ export async function directDownloadFile(
 
   const contentLength = response.headers.get("Content-Length");
   const total = contentLength ? parseInt(contentLength, 10) : 0;
-  const reader = response.body?.getReader();
+  let reader = response.body?.getReader();
 
   let blob: Blob;
 
-  if (reader && total > 0 && onProgress) {
+  if (reader && total > 0 && !exportEntry) {
     const chunks: Uint8Array[] = [];
     let loaded = 0;
     const startTime = Date.now();
+    const maxResumeAttempts = 5;
+    let resumeAttempts = 0;
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
+    while (loaded < total) {
+      try {
+        const { done, value } = await reader.read();
+        if (!done && value) {
+          chunks.push(value);
+          loaded += value.length;
 
-      chunks.push(value);
-      loaded += value.length;
+          if (onProgress) {
+            const elapsed = (Date.now() - startTime) / 1000;
+            const speed = elapsed > 0 ? loaded / elapsed : 0;
+            const speedStr =
+              speed > 1048576
+                ? `${(speed / 1048576).toFixed(1)} MB/s`
+                : `${(speed / 1024).toFixed(0)} KB/s`;
 
-      const elapsed = (Date.now() - startTime) / 1000;
-      const speed = elapsed > 0 ? loaded / elapsed : 0;
-      const speedStr =
-        speed > 1048576
-          ? `${(speed / 1048576).toFixed(1)} MB/s`
-          : `${(speed / 1024).toFixed(0)} KB/s`;
+            onProgress({
+              percent: Math.min(100, Math.round((loaded / total) * 100)),
+              loaded,
+              speed: speedStr,
+            });
+          }
+          continue;
+        }
 
-      onProgress({
-        percent: Math.min(100, Math.round((loaded / total) * 100)),
-        loaded,
-        speed: speedStr,
-      });
+        // Stream closed cleanly
+        if (loaded >= total) break;
+
+        // Premature EOF -> attempt Range resume
+        throw new Error(`Stream ended prematurely at ${loaded}/${total} bytes`);
+      } catch (streamErr) {
+        if (resumeAttempts >= maxResumeAttempts) {
+          throw streamErr;
+        }
+        resumeAttempts++;
+        await new Promise((r) => setTimeout(r, Math.min(1000 * resumeAttempts, 5000)));
+
+        const resumed = await openFetch(loaded);
+        if (resumed.status !== 206 || !resumed.body) {
+          throw streamErr;
+        }
+        reader = resumed.body.getReader();
+      }
     }
 
     blob = new Blob(chunks as BlobPart[]);
@@ -1007,7 +1134,7 @@ export async function resolveDriveAuthUrl(redirectUri?: string): Promise<string>
     const params = new URLSearchParams({ redirect_uri: effectiveRedirect });
     const backendUrl = `${activeInstance.url.replace(/\/+$/, "")}${activeInstance.apiPrefix || "/api/v1"}/drive/auth/url?${params.toString()}`;
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 4000);
+    const timeoutId = setTimeout(() => controller.abort(), 10000);
     try {
       const res = await fetch(backendUrl, {
         headers: { Accept: "application/json" },
@@ -1047,37 +1174,63 @@ export async function resolveDriveAuthUrl(redirectUri?: string): Promise<string>
 export function buildEdgeDownloadUrl(
   fileId: string,
   fileName: string,
-  token?: string | null
+  token?: string | null,
+  options?: { backendUrl?: string | null; inline?: boolean }
 ): string {
   const params = new URLSearchParams({ id: fileId, name: fileName });
   const cleanToken = sanitizeAccessToken(token);
   if (cleanToken) {
     params.set("token", cleanToken);
   }
+  const cleanBackend = sanitizeCredentialValue(options?.backendUrl);
+  if (cleanBackend) {
+    params.set("backend", cleanBackend);
+  }
+  if (options?.inline) {
+    params.set("inline", "true");
+  }
   return `/download.aspx?${params.toString()}`;
 }
 
 /**
  * Download a Drive file without backend dependency.
- * Prefers Cloudflare Edge proxy streaming with a freshly validated OAuth token
- * (avoids buffering large files in browser RAM), falling back to direct API fetch.
+ * Syncs the encrypted Edge session cookie before starting so paused large files can
+ * resume hours later even after Worker cold-start or when the VPS backend is offline.
+ * Prefers Cloudflare Edge proxy streaming (avoids buffering large files in browser RAM),
+ * falling back to resumable direct API fetch when running without the Edge Worker.
  */
 export async function downloadDriveFile(
   file: Pick<DriveFileItem, "id" | "name" | "mimeType">,
   onProgress?: (p: { percent: number; loaded: number; speed?: string }) => void
 ): Promise<"edge" | "direct"> {
   let token = await getValidAccessToken();
+  await syncSessionToEdgeWorker({ accessToken: token });
   let edgeUrl = buildEdgeDownloadUrl(file.id, file.name, token);
 
+  const probeEdgeHead = async (url: string): Promise<Response> => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 20000);
+    try {
+      return await fetch(url, {
+        method: "HEAD",
+        credentials: "same-origin",
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  };
+
   try {
-    let headRes = await fetch(edgeUrl, { method: "HEAD" });
-    if (headRes.status === 401 || headRes.status === 502) {
+    let headRes = await probeEdgeHead(edgeUrl);
+    if (headRes.status === 401 || headRes.status === 502 || headRes.status === 504) {
       if (headRes.status === 401) {
         markTokenRejected(token);
       }
       token = await getValidAccessToken(true, headRes.status === 401 ? token : undefined);
+      await syncSessionToEdgeWorker({ accessToken: token });
       edgeUrl = buildEdgeDownloadUrl(file.id, file.name, token);
-      headRes = await fetch(edgeUrl, { method: "HEAD" });
+      headRes = await probeEdgeHead(edgeUrl);
     }
     if (headRes.ok && headRes.headers.get("X-Accelerated-By")) {
       const a = document.createElement("a");
