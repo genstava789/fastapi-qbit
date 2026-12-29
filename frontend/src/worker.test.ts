@@ -272,18 +272,22 @@ describe("Cloudflare Worker Edge Download Proxy", () => {
     expect(oauthRefreshCount).toBe(1);
   });
 
-  it("transparently reconnects mid-stream from exact byte offset when Google Drive drops a large stream prematurely", async () => {
+  it("uses zero-copy native body passthrough with exact Content-Length and retries transient upstream 503 during connect", async () => {
     const env = createMockEnv({
       GDRIVE_CLIENT_ID: "env-cid",
       GDRIVE_REFRESH_TOKEN: "1//env-refresh",
     });
 
     const fullData = makeBytes(1000, 0);
+    const nativeStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(fullData);
+        controller.close();
+      },
+    });
     let mediaCall = 0;
 
-    globalThis.fetch = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
-      const headers = new Headers(init?.headers || {});
-
+    globalThis.fetch = vi.fn().mockImplementation((url: string) => {
       if (url.includes("fields=id,name,mimeType")) {
         return Promise.resolve(
           new Response(
@@ -302,41 +306,15 @@ describe("Cloudflare Worker Edge Download Proxy", () => {
       if (url.includes("alt=media")) {
         mediaCall++;
         if (mediaCall === 1) {
-          // Stream first 400 bytes across two pulls, then simulate mid-stream TCP reset!
-          let step = 0;
-          const truncatedStream = new ReadableStream<Uint8Array>({
-            pull(controller) {
-              step++;
-              if (step === 1) {
-                controller.enqueue(fullData.subarray(0, 250));
-              } else if (step === 2) {
-                controller.enqueue(fullData.subarray(250, 400));
-              } else {
-                controller.error(new Error("Upstream TCP connection reset by peer"));
-              }
-            },
-          });
-          return Promise.resolve(
-            new Response(truncatedStream, {
-              status: 200,
-              headers: { "Content-Length": "1000" },
-            })
-          );
+          // Transient 503 before streaming begins should retry cleanly
+          return Promise.resolve(new Response("Service Unavailable", { status: 503 }));
         }
-
-        if (mediaCall === 2) {
-          // Reconnect must request exact remaining range bytes=400-999
-          expect(headers.get("Range")).toBe("bytes=400-999");
-          return Promise.resolve(
-            new Response(fullData.subarray(400, 1000), {
-              status: 206,
-              headers: {
-                "Content-Range": "bytes 400-999/1000",
-                "Content-Length": "600",
-              },
-            })
-          );
-        }
+        return Promise.resolve(
+          new Response(nativeStream, {
+            status: 200,
+            headers: { "Content-Length": "1000" },
+          })
+        );
       }
 
       return Promise.reject(new Error(`Unexpected URL: ${url}`));
@@ -348,6 +326,9 @@ describe("Cloudflare Worker Edge Download Proxy", () => {
     const resp = await worker.fetch(req, env);
     expect(resp.status).toBe(200);
     expect(resp.headers.get("Content-Length")).toBe("1000");
+    // Verify exact zero-copy native ReadableStream reference is passed straight through
+    // (critical on Cloudflare Workers Free Tier to avoid 10ms CPU truncation & chunked encoding)
+    expect(resp.body).toBe(nativeStream);
 
     const received = new Uint8Array(await resp.arrayBuffer());
     expect(mediaCall).toBe(2);
@@ -532,61 +513,8 @@ describe("Cloudflare Worker Edge Download Proxy", () => {
     );
     const resp = await worker.fetch(req, env);
     expect(resp.status).toBe(200);
+    expect(resp.headers.get("Content-Length")).toBe("600");
     const received = new Uint8Array(await resp.arrayBuffer());
     expect(received).toEqual(fullData);
   });
-
-  it("refuses to corrupt a stream if upstream returns 200 instead of 206 during mid-stream reconnect", async () => {
-    const env = createMockEnv();
-    const fullData = makeBytes(500, 1);
-    let mediaCall = 0;
-
-    globalThis.fetch = vi.fn().mockImplementation((url: string) => {
-      if (url.includes("fields=id,name,mimeType")) {
-        return Promise.resolve(
-          new Response(
-            JSON.stringify({
-              id: "corrupt-guard",
-              name: "guard.iso",
-              mimeType: "application/octet-stream",
-              size: "500",
-            }),
-            { status: 200 }
-          )
-        );
-      }
-      if (url.includes("alt=media")) {
-        mediaCall++;
-        if (mediaCall === 1) {
-          let sent = false;
-          const partial = new ReadableStream<Uint8Array>({
-            pull(controller) {
-              if (!sent) {
-                sent = true;
-                controller.enqueue(fullData.subarray(0, 200));
-              } else {
-                controller.close(); // Premature EOF
-              }
-            },
-          });
-          return Promise.resolve(
-            new Response(partial, { status: 200, headers: { "Content-Length": "500" } })
-          );
-        }
-        // Misbehaving upstream returns 200 full file instead of 206 -> Worker must reject!
-        return Promise.resolve(
-          new Response(fullData, { status: 200, headers: { "Content-Length": "500" } })
-        );
-      }
-      return Promise.reject(new Error(`Unexpected URL: ${url}`));
-    });
-
-    const req = new Request(
-      "https://qbit-ui.storage03.workers.dev/download.aspx?id=corrupt-guard&token=ya29.valid"
-    );
-    const resp = await worker.fetch(req, env);
-    expect(resp.status).toBe(200);
-    // Reading stream to completion must reject rather than returning corrupted concatenated bytes
-    await expect(resp.arrayBuffer()).rejects.toThrow(/interrupted/i);
-  }, 15000);
 });

@@ -84,7 +84,6 @@ const METADATA_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const MAX_METADATA_CACHE_ENTRIES = 500;
 const MAX_REJECTED_TOKENS = 100;
 const VERIFIED_TOKEN_TTL_MS = 5 * 60 * 1000; // 5 minutes
-const MAX_STREAM_RECONNECTS = 8;
 const MAX_UPSTREAM_CONNECT_ATTEMPTS = 3;
 const MAX_TOKEN_FETCH_ATTEMPTS = 2;
 
@@ -1205,182 +1204,6 @@ async function openGDriveMediaWithRetry(
   throw lastError instanceof Error ? lastError : new Error("Failed to connect to Google Drive media stream");
 }
 
-/**
- * Pull-based resilient ReadableStream for large Google Drive files:
- * - Zero overhead & strict O(1) backpressure when healthy (1 subrequest).
- * - If Google Drive drops a long-lived stream mid-download (e.g. after 50-60 minutes),
- *   transparently refreshes OAuth token and resumes upstream from the exact next byte
- *   with strict 206 + Content-Range validation so the client receives uninterrupted,
- *   bit-exact data.
- */
-function createResilientDriveStream(params: {
-  initialResponse: Response;
-  rangeStart: number;
-  rangeEnd: number;
-  fileId: string;
-  initialToken: string;
-  tokenCtx: Omit<TokenResolveContext, "forceRefresh" | "rejectedToken">;
-}): ReadableStream<Uint8Array> {
-  const { initialResponse, rangeStart, rangeEnd, fileId, initialToken, tokenCtx } = params;
-  const expectedBytes = rangeEnd - rangeStart + 1;
-
-  let bytesForwarded = 0;
-  let currentToken = initialToken;
-  let currentReader: ReadableStreamDefaultReader<Uint8Array> | null =
-    initialResponse.body?.getReader() || null;
-  let reconnectCount = 0;
-  let cancelled = false;
-
-  const closeCurrentReader = async () => {
-    const reader = currentReader;
-    currentReader = null;
-    if (reader) {
-      try {
-        await reader.cancel();
-      } catch {
-        // Ignore cancel errors on already-closed streams
-      }
-    }
-  };
-
-  const attemptReconnect = async (): Promise<boolean> => {
-    while (!cancelled && reconnectCount < MAX_STREAM_RECONNECTS) {
-      reconnectCount++;
-      const backoffMs = Math.min(500 * Math.pow(2, reconnectCount - 1), 5000);
-      await sleep(backoffMs);
-      if (cancelled || tokenCtx.request.signal.aborted) return false;
-
-      const nextStart = rangeStart + bytesForwarded;
-      if (nextStart > rangeEnd) return true;
-
-      try {
-        // Proactively refresh token on reconnect #2+ or if cached token is near expiry
-        let reconnectToken = currentToken;
-        if (reconnectCount >= 2 || (cachedToken && cachedToken.expiresAt <= Date.now() + 120_000)) {
-          try {
-            reconnectToken = await getAccessToken({
-              ...tokenCtx,
-              forceRefresh: true,
-            });
-          } catch {
-            // Fall through and let openGDriveMediaWithRetry handle 401 if needed
-          }
-        }
-
-        const { response, token } = await openGDriveMediaWithRetry(
-          fileId,
-          `bytes=${nextStart}-${rangeEnd}`,
-          reconnectToken,
-          tokenCtx,
-          true
-        );
-        currentToken = token;
-
-        // Data integrity guard: mid-stream reconnect MUST return 206 starting at exact nextStart
-        if (response.status !== 206) {
-          await response.body?.cancel().catch(() => {});
-          console.warn(
-            `Mid-stream reconnect for ${fileId} returned HTTP ${response.status} instead of 206; rejecting to prevent corruption.`
-          );
-          if (
-            response.status === 200 ||
-            response.status === 401 ||
-            response.status === 403 ||
-            response.status === 404 ||
-            response.status === 416
-          ) {
-            return false;
-          }
-          continue;
-        }
-
-        const contentRange = (response.headers.get("Content-Range") || "").trim().toLowerCase();
-        const expectedPrefix = `bytes ${nextStart}-`;
-        if (contentRange && !contentRange.startsWith(expectedPrefix)) {
-          await response.body?.cancel().catch(() => {});
-          console.warn(
-            `Mid-stream reconnect Content-Range mismatch for ${fileId}: got "${contentRange}", expected "${expectedPrefix}*"`
-          );
-          continue;
-        }
-
-        if (!response.body) continue;
-        currentReader = response.body.getReader();
-        return true;
-      } catch (err) {
-        console.warn(`Mid-stream reconnect attempt #${reconnectCount} failed for ${fileId}:`, err);
-      }
-    }
-    return false;
-  };
-
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      while (!cancelled) {
-        if (bytesForwarded >= expectedBytes) {
-          await closeCurrentReader();
-          controller.close();
-          return;
-        }
-
-        if (!currentReader) {
-          const ok = await attemptReconnect();
-          if (!ok) {
-            if (!cancelled) {
-              controller.error(
-                new Error(
-                  `Upstream Google Drive stream interrupted at byte ${rangeStart + bytesForwarded} of ${rangeEnd + 1}`
-                )
-              );
-            }
-            return;
-          }
-          continue;
-        }
-
-        try {
-          const { done, value } = await currentReader.read();
-          if (!done && value) {
-            if (value.byteLength === 0) continue;
-            const remaining = expectedBytes - bytesForwarded;
-            const chunk = value.byteLength > remaining ? value.subarray(0, remaining) : value;
-            bytesForwarded += chunk.byteLength;
-            controller.enqueue(chunk);
-            if (bytesForwarded >= expectedBytes) {
-              await closeCurrentReader();
-              controller.close();
-            }
-            return;
-          }
-
-          // Reader reached EOF
-          await closeCurrentReader();
-          if (bytesForwarded >= expectedBytes) {
-            controller.close();
-            return;
-          }
-
-          // Premature EOF from upstream -> loop will trigger attemptReconnect()
-          console.warn(
-            `Premature upstream EOF for ${fileId} at byte ${rangeStart + bytesForwarded}/${rangeEnd + 1}; reconnecting...`
-          );
-        } catch (readErr) {
-          await closeCurrentReader();
-          if (cancelled) return;
-          console.warn(
-            `Upstream read error for ${fileId} at byte ${rangeStart + bytesForwarded}/${rangeEnd + 1}; reconnecting:`,
-            readErr
-          );
-        }
-      }
-    },
-    async cancel() {
-      cancelled = true;
-      await closeCurrentReader();
-    },
-  });
-}
-
 // ── Edge Session Management Endpoints (/api/edge/session) ───────────────────
 function isSameOriginMutationAllowed(request: Request, url: URL): boolean {
   const originHeader = request.headers.get("Origin");
@@ -1741,7 +1564,7 @@ async function streamGoogleDriveFile(
         ? `bytes=${parsedRange.start}-${parsedRange.end}`
         : effectiveClientRange;
 
-    const { response: gdriveResp, token: activeToken } = await openGDriveMediaWithRetry(
+    const { response: gdriveResp } = await openGDriveMediaWithRetry(
       fileId,
       upstreamRangeHeader,
       token,
@@ -1839,67 +1662,46 @@ async function streamGoogleDriveFile(
       true
     );
 
-    // Resolve exact byte bounds for Content-Length, Content-Range, and resilient mid-stream reconnect
-    let streamRangeStart: number | null = null;
-    let streamRangeEnd: number | null = null;
-
+    // Resolve exact Content-Range & Content-Length headers for both 200 and 206 responses
     if (gdriveResp.status === 206) {
+      let rangeStart: number | null = null;
+      let rangeEnd: number | null = null;
       const upstreamContentRange = gdriveResp.headers.get("Content-Range");
       if (upstreamContentRange) {
         respHeaders.set("Content-Range", upstreamContentRange);
         const crMatch = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(upstreamContentRange.trim());
         if (crMatch) {
-          streamRangeStart = Number(crMatch[1]);
-          streamRangeEnd = Number(crMatch[2]);
+          rangeStart = Number(crMatch[1]);
+          rangeEnd = Number(crMatch[2]);
         }
       } else if (parsedRange?.kind === "valid" && hasKnownSize) {
-        streamRangeStart = parsedRange.start;
-        streamRangeEnd = parsedRange.end;
+        rangeStart = parsedRange.start;
+        rangeEnd = parsedRange.end;
         respHeaders.set("Content-Range", `bytes ${parsedRange.start}-${parsedRange.end}/${totalSize}`);
       }
 
       if (gdriveResp.headers.has("Content-Length")) {
         respHeaders.set("Content-Length", gdriveResp.headers.get("Content-Length")!);
-      } else if (streamRangeStart !== null && streamRangeEnd !== null) {
-        respHeaders.set("Content-Length", String(streamRangeEnd - streamRangeStart + 1));
+      } else if (rangeStart !== null && rangeEnd !== null) {
+        respHeaders.set("Content-Length", String(rangeEnd - rangeStart + 1));
       }
     } else {
       // Full 200 OK response
       const upstreamLen = gdriveResp.headers.get("Content-Length");
       if (upstreamLen) {
         respHeaders.set("Content-Length", upstreamLen);
-        const parsedLen = Number(upstreamLen);
-        if (Number.isFinite(parsedLen) && parsedLen > 0) {
-          streamRangeStart = 0;
-          streamRangeEnd = parsedLen - 1;
-        }
       } else if (hasKnownSize) {
         respHeaders.set("Content-Length", String(totalSize));
-        if (totalSize > 0) {
-          streamRangeStart = 0;
-          streamRangeEnd = totalSize - 1;
-        }
       }
     }
 
-    // Wrap known-length binary streams with pull-based mid-stream auto-reconnect so multi-hour
-    // large downloads survive Google Drive upstream resets seamlessly without dropping the client.
-    const responseBody =
-      gdriveResp.body &&
-      streamRangeStart !== null &&
-      streamRangeEnd !== null &&
-      streamRangeEnd >= streamRangeStart
-        ? createResilientDriveStream({
-            initialResponse: gdriveResp,
-            rangeStart: streamRangeStart,
-            rangeEnd: streamRangeEnd,
-            fileId,
-            initialToken: activeToken,
-            tokenCtx: baseTokenCtx,
-          })
-        : gdriveResp.body;
-
-    return new Response(responseBody, {
+    // CRITICAL FOR MULTI-GB FILES ON CLOUDFLARE WORKERS:
+    // Pass `gdriveResp.body` directly without wrapping in a JS ReadableStream!
+    // Native passthrough splices the upstream socket in C++ with ~0 ms V8 CPU usage
+    // (avoiding the 10 ms Free Tier CPU limit that truncates JS streams at ~100-200 MB)
+    // AND preserves the exact `Content-Length` header instead of forcing `Transfer-Encoding: chunked`,
+    // so browsers and download managers always know total file size and safely resume if interrupted.
+    return new Response(gdriveResp.body, {
       status: gdriveResp.status,
       statusText: gdriveResp.statusText,
       headers: respHeaders,

@@ -1115,11 +1115,12 @@ export function directGetAuthUrl(redirectUri?: string): string {
  * Resolve Google OAuth authorization URL, falling back to the active backend
  * when frontend build does not include a Google OAuth Client ID.
  */
-export async function resolveDriveAuthUrl(redirectUri?: string): Promise<string> {
+export async function resolveDriveAuthUrl(
+  redirectUri?: string,
+  defaultClientId = DEFAULT_GDRIVE_CLIENT_ID
+): Promise<string> {
   const store = useAppStore.getState();
-  const clientId = sanitizeCredentialValue(
-    store.gdriveClientId || DEFAULT_GDRIVE_CLIENT_ID
-  );
+  const clientId = sanitizeCredentialValue(store.gdriveClientId || defaultClientId);
   const effectiveRedirect =
     redirectUri ||
     (typeof window !== "undefined" ? `${window.location.origin}/drive` : "http://localhost:5173/drive");

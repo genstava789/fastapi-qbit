@@ -594,7 +594,7 @@ describe("gdriveDirect", () => {
       }),
     });
 
-    const url = await resolveDriveAuthUrl("https://example.com/drive");
+    const url = await resolveDriveAuthUrl("https://example.com/drive", "");
     expect(url).toContain("server-client-id.apps.googleusercontent.com");
     expect(useAppStore.getState().gdriveClientId).toBe(
       "server-client-id.apps.googleusercontent.com"
